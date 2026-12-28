@@ -202,6 +202,11 @@ void WTrackTableViewHeader::setModel(QAbstractItemModel* pModel) {
     // Clear the menu of the old model (actions, checkbox list, hidden sizes)
     clearMenu();
 
+    // Drop hidden sections, column order and sort indicator of the old model.
+    // Qt keeps them by section index, but indices differ between models.
+    QHeaderView::setModel(nullptr);
+    setSortIndicator(0, Qt::AscendingOrder); // id column, like a new header
+
     // Now set the header view to show the new model
     QHeaderView::setModel(pModel);
 
@@ -253,7 +258,7 @@ void WTrackTableViewHeader::setModel(QAbstractItemModel* pModel) {
             pCheckBox->setChecked(!isSectionHidden(i));
         }
 
-        auto pAction = make_parented<QWidgetAction>(this);
+        auto pAction = make_parented<QWidgetAction>(m_pMenu);
         pAction->setDefaultWidget(pCheckBox.get());
         // Pressing Return triggers the action but that would not toggle the
         // checkbox, we need to do this ourselves while the menu is being closed.

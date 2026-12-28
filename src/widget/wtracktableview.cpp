@@ -150,7 +150,7 @@ void WTrackTableView::selectionChanged(
     // If 'selectedClick' is enabled Ctrl+click opens the editor instead of
     // toggling the clicked item.
     // TODO Remove or adjust version guard as soon as the bug is fixed.
-    if (m_pLibrary->selectedClickEnabled()) {
+    if (m_pLibrary && m_pLibrary->selectedClickEnabled()) {
         if (selectionModel()->selectedRows().size() > 1) {
             setSelectedClick(false);
         } else {
@@ -217,12 +217,13 @@ void WTrackTableView::loadTrackModel(QAbstractItemModel* pNewModel, bool restore
         return;
     }
 
-    m_sorting = pNewTrackModel->hasCapabilities(TrackModel::Capability::Sorting);
+    const bool sorting = pNewTrackModel->hasCapabilities(TrackModel::Capability::Sorting);
 
     // If the model has not changed there's no need to exchange the headers
     // which would cause a small GUI freeze
     TrackModel* pCurrModel = getTrackModel();
     if (pCurrModel == pNewTrackModel) {
+        m_sorting = sorting;
         // Re-sort the table even if the track model is the same. This triggers
         // a select() if the table is dirty.
         doSortByColumn(horizontalHeader()->sortIndicatorSection(),
@@ -241,7 +242,11 @@ void WTrackTableView::loadTrackModel(QAbstractItemModel* pNewModel, bool restore
     // This also calls horizontalHeader()->setModel(). WTrackTableViewHeader::setModel()
     // saves the old model's header state and tries to restores the saved state
     // of the new model.
+    // Ignore the header's sort signals meanwhile: model() is still the old model
+    // while the header restores the sort indicator of the new one.
+    m_sorting = false;
     setModel(pNewModel);
+    m_sorting = sorting;
     // Now show/hide the header sort indicator (eg. Auto DJ doesn't show/need it)
     // This is just the visual aspect -- clicks on header sections do always
     // emit sort signals, and our sort slots act or don't depending on m_sorting.

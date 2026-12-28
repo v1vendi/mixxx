@@ -424,10 +424,12 @@ void WTrackMenu::createActions() {
                 this,
                 &WTrackMenu::slotExportMetadataIntoFileTags);
 
-        m_updateInExternalTrackCollections.reserve(
-                m_pLibrary->trackCollectionManager()->externalCollections().size());
-        for (auto* const pExternalTrackCollection :
-                m_pLibrary->trackCollectionManager()->externalCollections()) {
+        // m_pLibrary is null in tests
+        const auto externalCollections = m_pLibrary
+                ? m_pLibrary->trackCollectionManager()->externalCollections()
+                : QList<ExternalTrackCollection*>{};
+        m_updateInExternalTrackCollections.reserve(externalCollections.size());
+        for (auto* const pExternalTrackCollection : externalCollections) {
             UpdateExternalTrackCollection updateInExternalTrackCollection;
             updateInExternalTrackCollection.pExternalTrackCollection = pExternalTrackCollection;
             updateInExternalTrackCollection.pAction = make_parented<QAction>(
