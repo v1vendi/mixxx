@@ -57,3 +57,35 @@ TEST_F(WPushButtonTest, LongPressLatchTest) {
 
     ASSERT_EQ(1.0, pushButton.getControlParameterLeft());
 }
+
+TEST_F(WPushButtonTest, DefaultTooltipWithoutConnection) {
+    const WPushButton unconnected;
+    EXPECT_EQ(QString(), unconnected.getDefaultBaseTooltipId());
+    EXPECT_EQ(QString(), unconnected.getControlTooltip());
+}
+
+TEST_F(WPushButtonTest, DefaultTooltipFromConnections) {
+    EXPECT_EQ(QStringLiteral("left_right_click,push"),
+            pushButton.getDefaultBaseTooltipId());
+
+    ControlPushButton rightControl(ConfigKey(
+            QStringLiteral("[Test]"), QStringLiteral("right")));
+    pushButton.addConnection(
+            std::make_unique<ControlParameterWidgetConnection>(
+                    &pushButton,
+                    rightControl.getKey(),
+                    nullptr,
+                    ControlParameterWidgetConnection::DIR_FROM_WIDGET,
+                    ControlParameterWidgetConnection::EMIT_ON_PRESS),
+            WBaseWidget::ConnectionSide::Right);
+    EXPECT_EQ(QStringLiteral("left_right_click,push,right"),
+            pushButton.getDefaultBaseTooltipId());
+}
+
+TEST_F(WPushButtonTest, ControlTooltipSkipsMissingStrings) {
+    EXPECT_EQ(QString(), pushButton.getControlTooltip());
+    pushControl.setDescription(QStringLiteral("Description"));
+    EXPECT_EQ(QStringLiteral("Description"), pushButton.getControlTooltip());
+    pushControl.setName(QStringLiteral("Name"));
+    EXPECT_EQ(QStringLiteral("Name\nDescription"), pushButton.getControlTooltip());
+}

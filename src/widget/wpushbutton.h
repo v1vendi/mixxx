@@ -54,6 +54,8 @@ class WPushButton : public WWidget {
 
     virtual void setup(const QDomNode& node, const SkinContext& context);
 
+    QString getDefaultBaseTooltipId() const override;
+
     // Sets the number of states associated with this button, and removes
     // associated pixmaps.
     void setStates(int iStates);
@@ -72,7 +74,6 @@ class WPushButton : public WWidget {
     void paintEvent(QPaintEvent* e) override;
     void mousePressEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
-    QString getDefaultBaseTooltipId() const override;
     void fillDebugTooltip(QStringList* debug) const override;
 
     virtual void restyleAndRepaint();

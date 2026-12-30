@@ -2407,9 +2407,8 @@ void LegacySkinParser::setupBaseWidget(const QDomNode& node,
     if (m_pContext->hasNodeSelectString(node, "Tooltip", &toolTip)) {
         pBaseWidget->prependBaseTooltip(toolTip);
     } else if (m_pContext->hasNodeSelectString(node, "TooltipId", &toolTipId)) {
-        if (toolTipId.isEmpty()) {
-            toolTipId = pBaseWidget->getDefaultBaseTooltipId();
-        }
+        // An empty ID requests the default tooltip. It depends on the connected
+        // controls and is therefore set in setupConnections().
         toolTip = m_tooltips.tooltipForId(toolTipId);
         if (!toolTip.isEmpty()) {
             pBaseWidget->prependBaseTooltip(toolTip);
@@ -2421,6 +2420,25 @@ void LegacySkinParser::setupBaseWidget(const QDomNode& node,
                     QStringLiteral("Invalid <TooltipId> in skin.xml: %1")
                             .arg(toolTipId));
         }
+    }
+}
+
+void LegacySkinParser::setupDefaultTooltip(const QDomNode& node,
+        WBaseWidget* pBaseWidget) {
+    QString toolTip;
+    QString toolTipId;
+    if (m_pContext->hasNodeSelectString(node, "Tooltip", &toolTip) ||
+            !m_pContext->hasNodeSelectString(node, "TooltipId", &toolTipId) ||
+            !toolTipId.isEmpty()) {
+        // No <TooltipId> or already handled in setupBaseWidget()
+        return;
+    }
+    toolTip = m_tooltips.tooltipForId(pBaseWidget->getDefaultBaseTooltipId());
+    if (toolTip.isEmpty()) {
+        toolTip = pBaseWidget->getControlTooltip();
+    }
+    if (!toolTip.isEmpty()) {
+        pBaseWidget->prependBaseTooltip(toolTip);
     }
 }
 
@@ -2649,6 +2667,8 @@ void LegacySkinParser::setupConnections(const QDomNode& node, WBaseWidget* pWidg
             }
         }
     }
+
+    setupDefaultTooltip(node, pWidget);
 
     if (shortcutKeys.isEmpty()) {
         // A widget with no control connections.

@@ -139,6 +139,9 @@ class LegacySkinParser : public QObject, public SkinParser {
     void setupPosition(const QDomNode& node, QWidget* pWidget);
     void setupSize(const QDomNode& node, QWidget* pWidget);
     void setupBaseWidget(const QDomNode& node, WBaseWidget* pBaseWidget);
+    /// Sets the tooltip for an empty <TooltipId> from the connected controls.
+    /// Must be called after the connections have been added.
+    void setupDefaultTooltip(const QDomNode& node, WBaseWidget* pBaseWidget);
     void setupWidget(const QDomNode& node, QWidget* pWidget,
                      bool setupPosition=true);
     void setupConnections(const QDomNode& node, WBaseWidget* pWidget);

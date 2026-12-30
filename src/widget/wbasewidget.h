@@ -34,7 +34,10 @@ class WBaseWidget {
         updateBaseTooltipOptShortcuts();
     }
 
-    virtual void prependBaseTooltip(const QString& tooltip);
+    void prependBaseTooltip(const QString& tooltip) {
+        m_baseTooltip.prepend(mixxx::removeTrailingWhitespaces(tooltip));
+        updateBaseTooltipOptShortcuts();
+    }
 
     void setBaseTooltip(const QString& tooltip) {
         m_baseTooltip = mixxx::removeTrailingWhitespaces(tooltip);
@@ -58,7 +61,13 @@ class WBaseWidget {
         return m_baseTooltip;
     }
 
+    /// Returns an ID for Tooltips::tooltipForId() that is derived from the
+    /// connected controls. Only useful after the connections have been added.
     virtual QString getDefaultBaseTooltipId() const;
+
+    /// Returns the name and description of the first connected control,
+    /// or an empty string if the control has neither.
+    QString getControlTooltip() const;
 
     void addConnection(
             std::unique_ptr<ControlParameterWidgetConnection> pConnection,

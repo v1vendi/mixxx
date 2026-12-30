@@ -174,16 +174,18 @@ void WBaseWidget::updateTooltip() {
     }
 }
 
-void WBaseWidget::prependBaseTooltip(const QString& tooltip) {
-    if (!tooltip.isEmpty()) {
-        m_baseTooltip.prepend(mixxx::removeTrailingWhitespaces(tooltip));
+QString WBaseWidget::getControlTooltip() const {
+    const ControlParameterWidgetConnection* pConnection = nullptr;
+    if (!m_leftConnections.empty()) {
+        pConnection = m_leftConnections.at(0).get();
     } else if (!m_connections.empty()) {
-        // use CO description if any
-        m_baseTooltip.prepend(mixxx::removeTrailingWhitespaces(
-                m_connections.at(0)->name() + "\n" +
-                m_connections.at(0)->description()));
+        pConnection = m_connections.at(0).get();
+    } else {
+        return QString();
     }
-    updateBaseTooltipOptShortcuts();
+    QStringList lines{pConnection->name(), pConnection->description()};
+    lines.removeAll(QString());
+    return lines.join(QChar('\n'));
 }
 
 QString WBaseWidget::getDefaultBaseTooltipId() const {

@@ -23,28 +23,45 @@ QString Tooltips::tooltipForId(const QString& id) const {
 }
 
 QString Tooltips::tooltipForTemplate(const QString& id) const {
+    // "left_right_click,<left control>[,<right control>]"
+    // This is what WPushButton::getDefaultBaseTooltipId() returns.
+    const QStringList idParts = id.split(QChar(','));
+    if (idParts.size() < 2 || idParts.size() > 3 ||
+            idParts.at(0) != QStringLiteral("left_right_click")) {
+        return QString();
+    }
+    const QString& leftItem = idParts.at(1);
+    const QString rightItem = idParts.value(2);
+    const QString leftDescription = m_descriptions.value(leftItem);
+    const QString rightDescription = m_descriptions.value(rightItem);
+
+    if (leftDescription.isEmpty() ||
+            (!rightItem.isEmpty() && rightDescription.isEmpty())) {
+        // Not all controls have a description. Look for an entire tooltip that
+        // follows the "<left control>_<right control>" naming scheme or that
+        // is named like the left control.
+        QStringList tooltip;
+        if (!rightItem.isEmpty()) {
+            tooltip = m_tooltips.value(leftItem + QChar('_') + rightItem);
+        }
+        if (tooltip.isEmpty()) {
+            tooltip = m_tooltips.value(leftItem);
+        }
+        if (!tooltip.isEmpty()) {
+            return tooltip.join(tooltipSeparator()) + tooltipSeparator();
+        }
+    }
+
     QString tooltip;
-    const QStringList idParts = id.split(',');
-    if (idParts.at(0) == "left_right_click") {
-        // %1 Header
-        // %2 LeftClick
-        // %3 RightClick
-        if (idParts.size() > 1) {
-            const QString headline = m_headlines.value(idParts.at(1));
-            if (!headline.isEmpty()) {
-                tooltip = headline + tooltipSeparator();
-            }
-            const QString descLeft = m_descriptions.value(idParts.at(1));
-            if (!descLeft.isEmpty()) {
-                tooltip += m_leftClick + ": " + descLeft + tooltipSeparator();
-            }
-        }
-        if (idParts.size() > 2) {
-            const QString descRight = m_descriptions.value(idParts.at(2));
-            if (!descRight.isEmpty()) {
-                tooltip += m_rightClick + ": " + descRight + tooltipSeparator();
-            }
-        }
+    const QString headline = m_headlines.value(leftItem);
+    if (!headline.isEmpty()) {
+        tooltip += headline + tooltipSeparator();
+    }
+    if (!leftDescription.isEmpty()) {
+        tooltip += m_leftClick + ": " + leftDescription + tooltipSeparator();
+    }
+    if (!rightDescription.isEmpty()) {
+        tooltip += m_rightClick + ": " + rightDescription + tooltipSeparator();
     }
     return tooltip;
 }
@@ -595,7 +612,7 @@ void Tooltips::addStandardTooltips() {
             << QString("%1: %2").arg(rightClick, tr("Puts a track into reverse while being held (Censor)."))
             << tr("Playback continues where the track would have been if it had not been temporarily reversed.");
 
-    m_headlines.insert("play", "Play/Pause");
+    m_headlines.insert("play", tr("Play/Pause"));
     m_descriptions.insert("play", tr("Toggles playing or pausing the track."));
     m_descriptions.insert("start", tr("Jumps to the beginning of the track."));
 

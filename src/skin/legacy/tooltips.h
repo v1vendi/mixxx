@@ -10,14 +10,15 @@ class Tooltips : public QObject {
     Tooltips();
     virtual ~Tooltips();
     QString tooltipForId(const QString& id) const;
-    QString tooltipForTemplate(const QString& id) const;
 
   private:
+    QString tooltipForTemplate(const QString& id) const;
     void addStandardTooltips();
     QString tooltipSeparator() const;
     QList<QString>& add(const QString& id);
 
     QHash<QString, QStringList> m_tooltips;
+    // Fragments to compose tooltips from, by control item
     QHash<QString, QString> m_headlines;
     QHash<QString, QString> m_descriptions;
 

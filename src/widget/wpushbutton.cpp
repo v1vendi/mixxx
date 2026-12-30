@@ -525,17 +525,20 @@ void WPushButton::mouseReleaseEvent(QMouseEvent * e) {
 }
 
 QString WPushButton::getDefaultBaseTooltipId() const {
-    QStringList toolTipId;
-    toolTipId << "left_right_click"; // Tooltip template
+    // The first element is the tooltip template
+    QStringList toolTipId{QStringLiteral("left_right_click")};
     if (!m_leftConnections.empty()) {
         toolTipId << m_leftConnections.at(0)->getKey().item;
     } else if (!m_connections.empty()) {
         toolTipId << m_connections.at(0)->getKey().item;
+    } else {
+        // The template requires a left click control
+        return QString();
     }
     if (!m_rightConnections.empty()) {
         toolTipId << m_rightConnections.at(0)->getKey().item;
     }
-    return toolTipId.join(",");
+    return toolTipId.join(QChar(','));
 }
 
 void WPushButton::fillDebugTooltip(QStringList* debug) const {
