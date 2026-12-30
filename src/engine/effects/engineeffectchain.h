@@ -30,15 +30,23 @@ class EngineEffectChain final : public EffectsRequestHandler {
     /// called from main thread
     ~EngineEffectChain();
 
+    /// called from main thread
+    /// Allocates the dry signal delays of one input channel, which are passed
+    /// to the engine with ENABLE_EFFECT_CHAIN_FOR_INPUT_CHANNEL.
+    static std::unique_ptr<EngineEffectsDelays> createDelays(
+            const QSet<ChannelHandleAndGroup>& registeredOutputChannels);
+
     /// called from audio thread
     bool processEffectsRequest(
             const EffectsRequest& message,
             EffectsResponsePipe* pResponsePipe) override;
 
     /// called from audio thread
+    /// pIn is only modified if it is the same buffer as pOut.
+    /// Returns false if pOut has not been written.
     bool process(const ChannelHandle& inputHandle,
             const ChannelHandle& outputHandle,
-            CSAMPLE* pIn,
+            const CSAMPLE* pIn,
             CSAMPLE* pOut,
             const std::size_t numSamples,
             const mixxx::audio::SampleRate sampleRate,
@@ -62,7 +70,8 @@ class EngineEffectChain final : public EffectsRequestHandler {
     bool updateParameters(const EffectsRequest& message);
     bool addEffect(EngineEffect* pEffect, int iIndex);
     bool removeEffect(EngineEffect* pEffect, int iIndex);
-    bool enableForInputChannel(ChannelHandle inputHandle);
+    bool enableForInputChannel(ChannelHandle inputHandle,
+            EngineEffectsDelays* pDelays);
     bool disableForInputChannel(ChannelHandle inputHandle);
 
     QString m_group;
@@ -74,7 +83,8 @@ class EngineEffectChain final : public EffectsRequestHandler {
     mixxx::SampleBuffer m_buffer2;
     ChannelHandleMap<ChannelStatus> m_outputChannelMap;
     ChannelHandleMap<ChannelHandleMap<ChannelStatus>> m_chainStatusForChannelMatrix;
-    EngineEffectsDelay m_effectsDelay;
+    // Each delay holds the dry signal history of one input/output route.
+    ChannelHandleMap<EngineEffectsDelays> m_delaysForChannelMatrix;
 
     DISALLOW_COPY_AND_ASSIGN(EngineEffectChain);
 };

@@ -30,9 +30,11 @@ class EffectsBackendManager {
 
     std::unique_ptr<EffectProcessor> createProcessor(const EffectManifestPointer pManifest);
 
-  private:
+  protected:
+    // Protected so tests can add a backend with fake effects.
     void addBackend(EffectsBackendPointer pEffectsBackend);
 
+  private:
     std::unique_ptr<ControlObject> m_pNumEffectsAvailable;
 
     QHash<EffectBackendType, EffectsBackendPointer> m_effectsBackends;

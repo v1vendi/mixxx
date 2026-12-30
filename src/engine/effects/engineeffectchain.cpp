@@ -30,6 +30,20 @@ EngineEffectChain::EngineEffectChain(const QString& group,
 EngineEffectChain::~EngineEffectChain() {
 }
 
+// static
+std::unique_ptr<EngineEffectsDelays> EngineEffectChain::createDelays(
+        const QSet<ChannelHandleAndGroup>& registeredOutputChannels) {
+    auto pDelays = std::make_unique<EngineEffectsDelays>();
+    for (const ChannelHandleAndGroup& outputChannel : registeredOutputChannels) {
+        const auto index = static_cast<std::size_t>(outputChannel.handle().handle());
+        if (pDelays->size() <= index) {
+            pDelays->resize(index + 1);
+        }
+        (*pDelays)[index] = std::make_unique<EngineEffectsDelay>();
+    }
+    return pDelays;
+}
+
 bool EngineEffectChain::addEffect(EngineEffect* pEffect, int iIndex) {
     if (iIndex < 0) {
         if (kEffectDebugOutput) {
@@ -123,7 +137,8 @@ bool EngineEffectChain::processEffectsRequest(const EffectsRequest& message,
                      << message.EnableInputChannelForChain.channelHandle;
         }
         response.success = enableForInputChannel(
-                message.EnableInputChannelForChain.channelHandle);
+                message.EnableInputChannelForChain.channelHandle,
+                message.pDelays.get());
         break;
     case EffectsRequest::DISABLE_EFFECT_CHAIN_FOR_INPUT_CHANNEL:
         if (kEffectDebugOutput) {
@@ -142,10 +157,17 @@ bool EngineEffectChain::processEffectsRequest(const EffectsRequest& message,
     return true;
 }
 
-bool EngineEffectChain::enableForInputChannel(ChannelHandle inputHandle) {
+bool EngineEffectChain::enableForInputChannel(ChannelHandle inputHandle,
+        EngineEffectsDelays* pDelays) {
     if (kEffectDebugOutput) {
         qDebug() << "EngineEffectChain::enableForInputChannel" << this << inputHandle;
     }
+
+    VERIFY_OR_DEBUG_ASSERT(pDelays) {
+        return false;
+    }
+    // Start with an empty history. The main thread deletes the old delays.
+    m_delaysForChannelMatrix[inputHandle].swap(*pDelays);
 
     if (m_chainStatusForChannelMatrix[inputHandle].isEmpty()) {
         // Apparently a request to enable an unregistered input.
@@ -179,7 +201,7 @@ bool EngineEffectChain::disableForInputChannel(ChannelHandle inputHandle) {
 
 bool EngineEffectChain::process(const ChannelHandle& inputHandle,
         const ChannelHandle& outputHandle,
-        CSAMPLE* pIn,
+        const CSAMPLE* pIn,
         CSAMPLE* pOut,
         const std::size_t numSamples,
         const mixxx::audio::SampleRate sampleRate,
@@ -224,11 +246,17 @@ bool EngineEffectChain::process(const ChannelHandle& inputHandle,
 
     bool processingOccured = false;
     if (effectiveChainEnableState != EffectEnableState::Disabled) {
+        const EngineEffectsDelays& delays = m_delaysForChannelMatrix[inputHandle];
+        VERIFY_OR_DEBUG_ASSERT(outputHandle < delays.size() && delays[outputHandle]) {
+            return false;
+        }
+        EngineEffectsDelay* pDelay = delays[outputHandle].get();
+
         // Ramping code inside the effects need to access the original samples
         // after writing to the output buffer. This requires not to use the same buffer
         // for in and output: Also, ChannelMixer::applyEffectsAndMixChannels
         // requires that the input buffer does not get modified.
-        CSAMPLE* pIntermediateInput = pIn;
+        const CSAMPLE* pIntermediateInput = pIn;
         CSAMPLE* pIntermediateOutput;
         SINT effectChainGroupDelayFrames = 0;
         bool firstAddDryToWetEffectProcessed = false;
@@ -282,8 +310,20 @@ bool EngineEffectChain::process(const ChannelHandle& inputHandle,
             }
         }
 
-        m_effectsDelay.setDelayFrames(effectChainGroupDelayFrames);
-        m_effectsDelay.process(pIn, numSamples);
+        // Delay a copy of the dry signal, because pIn must not be modified. Use
+        // the intermediate buffer that does not hold the wet signal.
+        CSAMPLE* pDry = pIntermediateInput == m_buffer1.data()
+                ? m_buffer2.data()
+                : m_buffer1.data();
+        SampleUtil::copy(pDry, pIn, static_cast<SINT>(numSamples));
+
+        pDelay->setDelayFrames(effectChainGroupDelayFrames);
+        const bool dryDelayed = pDelay->hasDelay();
+        pDelay->process(pDry, numSamples);
+        if (dryDelayed && effectiveChainEnableState == EffectEnableState::Disabling) {
+            // Don't replay the old signal when processing continues later.
+            pDelay->clear();
+        }
 
         if (processingOccured) {
             // pIntermediateInput is the output of the last processed effect. It would be the
@@ -292,7 +332,7 @@ bool EngineEffectChain::process(const ChannelHandle& inputHandle,
                 // Dry/Wet mode: output = (input * (1-mix knob)) + (wet * mix knob)
                 SampleUtil::copy2WithRampingGain(
                         pOut,
-                        pIn,
+                        pDry,
                         1.0f - lastCallbackMixKnob,
                         1.0f - currentMixKnob,
                         pIntermediateInput,
@@ -303,7 +343,7 @@ bool EngineEffectChain::process(const ChannelHandle& inputHandle,
                 // Dry+Wet mode: output = input + (wet * mix knob)
                 SampleUtil::copy2WithRampingGain(
                         pOut,
-                        pIn,
+                        pDry,
                         1.0f,
                         1.0f,
                         pIntermediateInput,
@@ -311,6 +351,11 @@ bool EngineEffectChain::process(const ChannelHandle& inputHandle,
                         currentMixKnob,
                         static_cast<int>(numSamples));
             }
+        } else if (dryDelayed) {
+            // The last effect with a delay has just been disabled. Output the
+            // crossfade back to the undelayed signal.
+            SampleUtil::copy(pOut, pDry, static_cast<SINT>(numSamples));
+            processingOccured = true;
         }
     }
 

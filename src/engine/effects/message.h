@@ -8,6 +8,7 @@
 #include "effects/defs.h"
 #include "effects/effectchainmixmode.h"
 #include "engine/channelhandle.h"
+#include "engine/effects/engineeffectsdelay.h"
 #include "util/messagepipe.h"
 
 class EngineEffectChain;
@@ -100,6 +101,11 @@ struct EffectsRequest {
 
     // Used by SET_EFFECT_PARAMETER.
     double value;
+
+    // Used by ENABLE_EFFECT_CHAIN_FOR_INPUT_CHANNEL.
+    // The engine swaps in these delays. The old ones are deleted in the main
+    // thread together with this request.
+    std::unique_ptr<EngineEffectsDelays> pDelays;
 };
 
 struct EffectsResponse {

@@ -7,10 +7,12 @@
 #include "util/ringdelaybuffer.h"
 #include "util/samplebuffer.h"
 #include "util/types.h"
+#include "util/unique_ptr_vector.h"
 
 namespace {
-static constexpr int kMaxDelayFrames =
-        mixxx::audio::SampleRate::kValueMax - 1;
+// About 170 ms at 192 kHz and 740 ms at 44.1 kHz. Every route through an effect
+// chain allocates a buffer of this size, so don't make it larger than needed.
+static constexpr int kMaxDelayFrames = 32768;
 // Large enough to read a whole engine buffer with the maximum delay.
 static constexpr int kDelayBufferSize =
         (kMaxDelayFrames + kMaxEngineFrames) *
@@ -59,6 +61,12 @@ class EngineEffectsDelay final : public EngineObject {
         m_currentDelaySamples = delayFrames * mixxx::kEngineChannelOutputCount;
     }
 
+    /// Returns true if the next EngineEffectsDelay::process call changes the
+    /// signal, because it is delayed or the previous delay is faded out.
+    bool hasDelay() const {
+        return m_currentDelaySamples != 0 || m_prevDelaySamples != 0;
+    }
+
     /// The method delays the signal in place by the set number of frames. With
     /// a zero delay, the signal is left unchanged.
     ///
@@ -67,6 +75,14 @@ class EngineEffectsDelay final : public EngineObject {
     /// with the new delay.
     void process(CSAMPLE* pInOut, const std::size_t bufferSize) override;
 
+    /// Drops the history, so that it is not audible when processing continues
+    /// after a pause.
+    void clear() {
+        m_currentDelaySamples = 0;
+        m_prevDelaySamples = 0;
+        m_delayBuffer.clear();
+    }
+
   private:
     SINT m_currentDelaySamples;
     SINT m_prevDelaySamples;
@@ -74,3 +90,6 @@ class EngineEffectsDelay final : public EngineObject {
     mixxx::SampleBuffer m_crossfadeBuffer;
     RingDelayBuffer m_delayBuffer;
 };
+
+/// The delays of one input channel, indexed by the output channel handle.
+using EngineEffectsDelays = unique_ptr_vector<EngineEffectsDelay>;
