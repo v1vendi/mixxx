@@ -5,8 +5,9 @@
 #include <QString>
 
 #include "preferences/usersettings.h"
-#include "preferences/broadcastsettingsmodel.h"
 #include "preferences/broadcastprofile.h"
+
+class BroadcastSettingsModel;
 
 class BroadcastSettings : public QObject {
   Q_OBJECT
@@ -14,7 +15,7 @@ class BroadcastSettings : public QObject {
   public:
     BroadcastSettings(UserSettingsPointer pConfig, QObject* parent = nullptr);
 
-    bool saveProfile(BroadcastProfilePtr profile);
+    bool saveProfile(BroadcastProfile* profile);
     void saveAll();
     QList<BroadcastProfilePtr> profiles();
     BroadcastProfilePtr profileAt(int index);
@@ -35,9 +36,9 @@ class BroadcastSettings : public QObject {
     void loadProfiles();
     bool addProfile(BroadcastProfilePtr profile);
 
-    QString filePathForProfile(BroadcastProfilePtr profile);
+    QString filePathForProfile(const BroadcastProfile& profile);
     QString filePathForProfile(const QString& profileName);
-    bool deleteFileForProfile(BroadcastProfilePtr profile);
+    bool deleteFileForProfile(const BroadcastProfile& profile);
     QString getProfilesFolder();
 
     void loadLegacySettings(BroadcastProfilePtr profile);

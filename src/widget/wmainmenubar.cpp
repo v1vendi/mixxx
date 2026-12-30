@@ -1,24 +1,32 @@
 #include "widget/wmainmenubar.h"
 
-#include <QDesktopServices>
+#ifndef __APPLE__
+#include <QApplication>
+#include <QWindow>
+#endif
 #include <QUrl>
 
 #include "config.h"
 #include "control/controlproxy.h"
+#include "controllers/keyboard/keyboardeventfilter.h"
 #include "defs_urls.h"
-#include "mixer/playermanager.h"
 #include "moc_wmainmenubar.cpp"
 #include "util/cmdlineargs.h"
+#include "util/desktophelper.h"
 #include "util/experiment.h"
 #include "vinylcontrol/defs_vinylcontrol.h"
 
 namespace {
 
-const int kMaxLoadToDeckActions = 4;
+constexpr int kMaxLoadToDeckActions = 4;
+const QString kSkinGroup = QStringLiteral("[Skin]");
+const QString kKbdShortcutsGroup = QStringLiteral("[KeyboardShortcuts]");
+const ConfigKey kHideMenuCfgKey =
+        ConfigKey(QStringLiteral("[Config]"), QStringLiteral("hide_menubar"));
 
 QString buildWhatsThis(const QString& title, const QString& text) {
     QString preparedTitle = title;
-    return QString("%1\n\n%2").arg(preparedTitle.remove("&"), text);
+    return QStringLiteral("%1\n\n%2").arg(preparedTitle.remove("&"), text);
 }
 
 #ifdef __VINYLCONTROL__
@@ -27,28 +35,36 @@ QString vinylControlDefaultKeyBinding(int deck) {
     // kMaximumVinylControlInputs.
     DEBUG_ASSERT(deck < kMaximumVinylControlInputs);
     switch (deck) {
-        case 0: return QObject::tr("Ctrl+t");
-        case 1: return QObject::tr("Ctrl+y");
-        case 2: return QObject::tr("Ctrl+u");
-        case 3: return QObject::tr("Ctrl+i");
-        default: return QString();
+    case 0:
+        return QStringLiteral("Ctrl+t");
+    case 1:
+        return QStringLiteral("Ctrl+y");
+    case 2:
+        return QStringLiteral("Ctrl+u");
+    case 3:
+        return QStringLiteral("Ctrl+i");
+    default:
+        return QString();
     }
 }
 #endif // __VINYLCONTROL__
 
 QString loadToDeckDefaultKeyBinding(int deck) {
     switch (deck) {
-        case 0: return QObject::tr("Ctrl+o");
-        case 1: return QObject::tr("Ctrl+Shift+O");
-        default: return QString();
+    case 0:
+        return QStringLiteral("Ctrl+o");
+    case 1:
+        return QStringLiteral("Ctrl+Shift+O");
+    default:
+        return QString();
     }
 }
 
 QString showPreferencesKeyBinding() {
 #ifdef __APPLE__
-    return QObject::tr("Ctrl+,");
+    return QStringLiteral("Ctrl+,");
 #else
-    return QObject::tr("Ctrl+P");
+    return QStringLiteral("Ctrl+P");
 #endif
 }
 
@@ -70,18 +86,24 @@ QUrl documentationUrl(
 }
 }  // namespace
 
-WMainMenuBar::WMainMenuBar(QWidget* pParent, UserSettingsPointer pConfig,
-                           ConfigObject<ConfigValueKbd>* pKbdConfig)
+WMainMenuBar::WMainMenuBar(QWidget* pParent,
+        UserSettingsPointer pConfig,
+        std::shared_ptr<KeyboardEventFilter> pKbd)
         : QMenuBar(pParent),
           m_pConfig(pConfig),
-          m_pKbdConfig(pKbdConfig) {
+          m_pKeyboard(std::move(pKbd)) {
     setObjectName(QStringLiteral("MainMenu"));
     initialize();
 }
 
 void WMainMenuBar::initialize() {
+    // Clear hash of previous actions
+    m_pKeyboard->clearMenuBarActions();
     // FILE MENU
     QMenu* pFileMenu = new QMenu(tr("&File"), this);
+#ifndef __APPLE__
+    connectMenuToSlotShowMenuBar(pFileMenu);
+#endif
 
     QString loadTrackText = tr("Load Track to Deck &%1");
     QString loadTrackStatusText = tr("Loads a track in deck %1");
@@ -90,14 +112,10 @@ void WMainMenuBar::initialize() {
         QString playerLoadStatusText = loadTrackStatusText.arg(QString::number(deck + 1));
         QAction* pFileLoadSongToPlayer = new QAction(
             loadTrackText.arg(QString::number(deck + 1)), this);
-
-        QString binding = m_pKbdConfig->getValue(
-                ConfigKey("[KeyboardShortcuts]", QString("FileMenu_LoadDeck%1").arg(deck + 1)),
+        m_pKeyboard->registerMenuBarActionSetShortcut(pFileLoadSongToPlayer,
+                ConfigKey(kKbdShortcutsGroup,
+                        QStringLiteral("FileMenu_LoadDeck%1").arg(deck + 1)),
                 loadToDeckDefaultKeyBinding(deck));
-        if (!binding.isEmpty()) {
-            pFileLoadSongToPlayer->setShortcut(QKeySequence(binding));
-            pFileLoadSongToPlayer->setShortcutContext(Qt::ApplicationShortcut);
-        }
         pFileLoadSongToPlayer->setStatusTip(playerLoadStatusText);
         pFileLoadSongToPlayer->setWhatsThis(
             buildWhatsThis(openText, playerLoadStatusText));
@@ -116,10 +134,10 @@ void WMainMenuBar::initialize() {
     QString quitTitle = tr("&Exit");
     QString quitText = tr("Quits Mixxx");
     auto* pFileQuit = new QAction(quitTitle, this);
-    pFileQuit->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(ConfigKey("[KeyboardShortcuts]", "FileMenu_Quit"),
-                                                  tr("Ctrl+q"))));
-    pFileQuit->setShortcutContext(Qt::ApplicationShortcut);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pFileQuit,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("FileMenu_Quit")),
+            QStringLiteral("Ctrl+q"));
     pFileQuit->setStatusTip(quitText);
     pFileQuit->setWhatsThis(buildWhatsThis(quitTitle, quitText));
     pFileQuit->setMenuRole(QAction::QuitRole);
@@ -130,10 +148,17 @@ void WMainMenuBar::initialize() {
 
     // LIBRARY MENU
     QMenu* pLibraryMenu = new QMenu(tr("&Library"), this);
+#ifndef __APPLE__
+    connectMenuToSlotShowMenuBar(pLibraryMenu);
+#endif
 
     QString rescanTitle = tr("&Rescan Library");
     QString rescanText = tr("Rescans library folders for changes to tracks.");
     auto* pLibraryRescan = new QAction(rescanTitle, this);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pLibraryRescan,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("LibraryMenu_Rescan")),
+            QStringLiteral("Ctrl+Shift+L"));
     pLibraryRescan->setStatusTip(rescanText);
     pLibraryRescan->setWhatsThis(buildWhatsThis(rescanTitle, rescanText));
     pLibraryRescan->setCheckable(false);
@@ -143,9 +168,10 @@ void WMainMenuBar::initialize() {
     pLibraryMenu->addAction(pLibraryRescan);
 
 #ifdef __ENGINEPRIME__
-    QString exportTitle = tr("E&xport Library to Engine Prime");
-    QString exportText = tr("Export the library to the Engine Prime format");
-    auto pLibraryExport = new QAction(exportTitle, this);
+    //: "Engine DJ" must not be translated
+    QString exportTitle = tr("E&xport Library to Engine DJ");
+    QString exportText = tr("Export the library to the Engine DJ format");
+    auto* pLibraryExport = new QAction(exportTitle, this);
     pLibraryExport->setStatusTip(exportText);
     pLibraryExport->setWhatsThis(buildWhatsThis(exportTitle, exportText));
     pLibraryExport->setCheckable(false);
@@ -155,14 +181,41 @@ void WMainMenuBar::initialize() {
 
     pLibraryMenu->addSeparator();
 
+    QString searchHereTitle = tr("Search in Current View...");
+    QString searchHereText = tr("Search for tracks in the current library view");
+    auto* pSearchHere = new QAction(searchHereTitle, this);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pSearchHere,
+            ConfigKey("[KeyboardShortcuts]", "LibraryMenu_SearchInCurrentView"),
+            QStringLiteral("Ctrl+f"));
+    pSearchHere->setStatusTip(searchHereText);
+    pSearchHere->setWhatsThis(buildWhatsThis(searchHereTitle, searchHereText));
+    connect(pSearchHere, &QAction::triggered, this, &WMainMenuBar::searchInCurrentView);
+    pLibraryMenu->addAction(pSearchHere);
+
+    QString searchAllTitle = tr("Search in Tracks Library...");
+    QString searchAllText =
+            tr("Search in the internal track collection under \"Tracks\" in "
+               "the library");
+    auto* pSearchAll = new QAction(searchAllTitle, this);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pSearchAll,
+            ConfigKey("[KeyboardShortcuts]", "LibraryMenu_SearchInAllTracks"),
+            QStringLiteral("Ctrl+Shift+F"));
+    pSearchAll->setStatusTip(searchAllText);
+    pSearchAll->setWhatsThis(buildWhatsThis(searchAllText, searchAllText));
+    connect(pSearchAll, &QAction::triggered, this, &WMainMenuBar::searchInAllTracks);
+    pLibraryMenu->addAction(pSearchAll);
+
+    pLibraryMenu->addSeparator();
+
     QString createPlaylistTitle = tr("Create &New Playlist");
     QString createPlaylistText = tr("Create a new playlist");
     auto* pLibraryCreatePlaylist = new QAction(createPlaylistTitle, this);
-    pLibraryCreatePlaylist->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(
-                ConfigKey("[KeyboardShortcuts]", "LibraryMenu_NewPlaylist"),
-                tr("Ctrl+n"))));
-    pLibraryCreatePlaylist->setShortcutContext(Qt::ApplicationShortcut);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pLibraryCreatePlaylist,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("LibraryMenu_NewPlaylist")),
+            QStringLiteral("Ctrl+n"));
     pLibraryCreatePlaylist->setStatusTip(createPlaylistText);
     pLibraryCreatePlaylist->setWhatsThis(buildWhatsThis(createPlaylistTitle, createPlaylistText));
     connect(pLibraryCreatePlaylist, &QAction::triggered, this, &WMainMenuBar::createPlaylist);
@@ -171,11 +224,10 @@ void WMainMenuBar::initialize() {
     QString createCrateTitle = tr("Create New &Crate");
     QString createCrateText = tr("Create a new crate");
     auto* pLibraryCreateCrate = new QAction(createCrateTitle, this);
-    pLibraryCreateCrate->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(ConfigKey("[KeyboardShortcuts]",
-                                                  "LibraryMenu_NewCrate"),
-                                                  tr("Ctrl+Shift+N"))));
-    pLibraryCreateCrate->setShortcutContext(Qt::ApplicationShortcut);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pLibraryCreateCrate,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("LibraryMenu_NewCrate")),
+            QStringLiteral("Ctrl+Shift+N"));
     pLibraryCreateCrate->setStatusTip(createCrateText);
     pLibraryCreateCrate->setWhatsThis(buildWhatsThis(createCrateTitle, createCrateText));
     connect(pLibraryCreateCrate, &QAction::triggered, this, &WMainMenuBar::createCrate);
@@ -188,10 +240,36 @@ void WMainMenuBar::initialize() {
     // when ever a menu "View" is present. QT (as of 5.12.3) does not handle this for us.
     // Add an invisible suffix to the View item string so it doesn't string-equal "View" ,
     // and the magic menu items won't get injected.
-    // https://bugs.launchpad.net/mixxx/+bug/1534292
+    // https://github.com/mixxxdj/mixxx/issues/8442
     QMenu* pViewMenu = new QMenu(tr("&View") + QStringLiteral("\u200C"), this);
 #else
     QMenu* pViewMenu = new QMenu(tr("&View"), this);
+    connectMenuToSlotShowMenuBar(pViewMenu);
+#endif
+
+#ifndef __APPLE__
+    // Show menu bar
+    QString showMenuBarTitle = tr("Auto-hide menu bar");
+    QString showMenuBarText = tr("Auto-hide the main menu bar when it's not used.");
+    auto* pViewAutoHideMenuBar = new QAction(showMenuBarTitle, this);
+    pViewAutoHideMenuBar->setCheckable(true);
+    pViewAutoHideMenuBar->setStatusTip(showMenuBarText);
+    pViewAutoHideMenuBar->setWhatsThis(buildWhatsThis(showMenuBarTitle, showMenuBarText));
+    connect(pViewAutoHideMenuBar,
+            &QAction::triggered,
+            this,
+            &WMainMenuBar::slotAutoHideMenuBarToggled);
+    // update checked state from config each time the menu is shown
+    connect(pViewMenu,
+            &QMenu::aboutToShow,
+            this,
+            [this, pViewAutoHideMenuBar]() {
+                bool autoHide = m_pConfig->getValue<bool>(kHideMenuCfgKey, false);
+                pViewAutoHideMenuBar->setChecked(autoHide);
+            });
+    pViewMenu->addAction(pViewAutoHideMenuBar);
+
+    pViewMenu->addSeparator();
 #endif
 
     // Skin Settings Menu
@@ -201,13 +279,14 @@ void WMainMenuBar::initialize() {
             " " + mayNotBeSupported;
     auto* pViewShowSkinSettings = new QAction(showSkinSettingsTitle, this);
     pViewShowSkinSettings->setCheckable(true);
-    pViewShowSkinSettings->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(
-            ConfigKey("[KeyboardShortcuts]", "ViewMenu_ShowSkinSettings"),
-            tr("Ctrl+1", "Menubar|View|Show Skin Settings"))));
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pViewShowSkinSettings,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("ViewMenu_ShowSkinSettings")),
+            QStringLiteral("Ctrl+1"));
     pViewShowSkinSettings->setStatusTip(showSkinSettingsText);
     pViewShowSkinSettings->setWhatsThis(buildWhatsThis(showSkinSettingsTitle, showSkinSettingsText));
-    createVisibilityControl(pViewShowSkinSettings, ConfigKey("[Master]", "skin_settings"));
+    createVisibilityControl(pViewShowSkinSettings,
+            ConfigKey(kSkinGroup, QStringLiteral("show_settings")));
     pViewMenu->addAction(pViewShowSkinSettings);
 
     // Microphone Section
@@ -216,13 +295,14 @@ void WMainMenuBar::initialize() {
             " " + mayNotBeSupported;
     auto* pViewShowMicrophone = new QAction(showMicrophoneTitle, this);
     pViewShowMicrophone->setCheckable(true);
-    pViewShowMicrophone->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(
-            ConfigKey("[KeyboardShortcuts]", "ViewMenu_ShowMicrophone"),
-            tr("Ctrl+2", "Menubar|View|Show Microphone Section"))));
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pViewShowMicrophone,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("ViewMenu_ShowMicrophone")),
+            QStringLiteral("Ctrl+2"));
     pViewShowMicrophone->setStatusTip(showMicrophoneText);
     pViewShowMicrophone->setWhatsThis(buildWhatsThis(showMicrophoneTitle, showMicrophoneText));
-    createVisibilityControl(pViewShowMicrophone, ConfigKey("[Microphone]", "show_microphone"));
+    createVisibilityControl(pViewShowMicrophone,
+            ConfigKey(kSkinGroup, QStringLiteral("show_microphones")));
     pViewMenu->addAction(pViewShowMicrophone);
 
 #ifdef __VINYLCONTROL__
@@ -231,13 +311,14 @@ void WMainMenuBar::initialize() {
             " " + mayNotBeSupported;
     auto* pViewVinylControl = new QAction(showVinylControlTitle, this);
     pViewVinylControl->setCheckable(true);
-    pViewVinylControl->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(
-            ConfigKey("[KeyboardShortcuts]", "ViewMenu_ShowVinylControl"),
-            tr("Ctrl+3", "Menubar|View|Show Vinyl Control Section"))));
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pViewVinylControl,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("ViewMenu_ShowVinylControl")),
+            QStringLiteral("Ctrl+3"));
     pViewVinylControl->setStatusTip(showVinylControlText);
     pViewVinylControl->setWhatsThis(buildWhatsThis(showVinylControlTitle, showVinylControlText));
-    createVisibilityControl(pViewVinylControl, ConfigKey(VINYL_PREF_KEY, "show_vinylcontrol"));
+    createVisibilityControl(pViewVinylControl,
+            ConfigKey(kSkinGroup, QStringLiteral("show_vinylcontrol")));
     pViewMenu->addAction(pViewVinylControl);
 #endif
 
@@ -246,13 +327,14 @@ void WMainMenuBar::initialize() {
             " " + mayNotBeSupported;
     auto* pViewShowPreviewDeck = new QAction(showPreviewDeckTitle, this);
     pViewShowPreviewDeck->setCheckable(true);
-    pViewShowPreviewDeck->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(
-                ConfigKey("[KeyboardShortcuts]", "ViewMenu_ShowPreviewDeck"),
-                tr("Ctrl+4", "Menubar|View|Show Preview Deck"))));
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pViewShowPreviewDeck,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("ViewMenu_ShowPreviewDeck")),
+            QStringLiteral("Ctrl+4"));
     pViewShowPreviewDeck->setStatusTip(showPreviewDeckText);
     pViewShowPreviewDeck->setWhatsThis(buildWhatsThis(showPreviewDeckTitle, showPreviewDeckText));
-    createVisibilityControl(pViewShowPreviewDeck, ConfigKey("[PreviewDeck]", "show_previewdeck"));
+    createVisibilityControl(pViewShowPreviewDeck,
+            ConfigKey(kSkinGroup, QStringLiteral("show_preview_decks")));
     pViewMenu->addAction(pViewShowPreviewDeck);
 
 
@@ -261,29 +343,61 @@ void WMainMenuBar::initialize() {
             " " + mayNotBeSupported;
     auto* pViewShowCoverArt = new QAction(showCoverArtTitle, this);
     pViewShowCoverArt->setCheckable(true);
-    pViewShowCoverArt->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(
-                ConfigKey("[KeyboardShortcuts]", "ViewMenu_ShowCoverArt"),
-                tr("Ctrl+6", "Menubar|View|Show Cover Art"))));
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pViewShowCoverArt,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("ViewMenu_ShowCoverArt")),
+            QStringLiteral("Ctrl+6"));
     pViewShowCoverArt->setStatusTip(showCoverArtText);
     pViewShowCoverArt->setWhatsThis(buildWhatsThis(showCoverArtTitle, showCoverArtText));
-    createVisibilityControl(pViewShowCoverArt, ConfigKey("[Library]", "show_coverart"));
+    createVisibilityControl(pViewShowCoverArt,
+            ConfigKey(kSkinGroup, QStringLiteral("show_library_coverart")));
     pViewMenu->addAction(pViewShowCoverArt);
 
+    //: menu title
+    QString keywheelTitle = tr("Show Keywheel");
+    //: tooltip text
+    QString keywheelText = tr("Show keywheel");
+    m_pViewKeywheel = new QAction(keywheelTitle, this);
+    m_pViewKeywheel->setCheckable(true);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            m_pViewKeywheel,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("ViewMenu_ShowKeywheel")),
+            QStringLiteral("F12"));
+    m_pViewKeywheel->setShortcutContext(Qt::ApplicationShortcut);
+    m_pViewKeywheel->setStatusTip(keywheelText);
+    m_pViewKeywheel->setWhatsThis(buildWhatsThis(keywheelTitle, keywheelText));
+    connect(m_pViewKeywheel, &QAction::triggered, this, &WMainMenuBar::showKeywheel);
+    pViewMenu->addAction(m_pViewKeywheel);
 
     QString maximizeLibraryTitle = tr("Maximize Library");
     QString maximizeLibraryText = tr("Maximize the track library to take up all the available screen space.") +
             " " + mayNotBeSupported;
     auto* pViewMaximizeLibrary = new QAction(maximizeLibraryTitle, this);
     pViewMaximizeLibrary->setCheckable(true);
-    pViewMaximizeLibrary->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(
-                ConfigKey("[KeyboardShortcuts]", "ViewMenu_MaximizeLibrary"),
-                tr("Space", "Menubar|View|Maximize Library"))));
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pViewMaximizeLibrary,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("ViewMenu_MaximizeLibrary")),
+            QStringLiteral("Space"));
     pViewMaximizeLibrary->setStatusTip(maximizeLibraryText);
     pViewMaximizeLibrary->setWhatsThis(buildWhatsThis(maximizeLibraryTitle, maximizeLibraryText));
-    createVisibilityControl(pViewMaximizeLibrary, ConfigKey("[Master]", "maximize_library"));
+    createVisibilityControl(pViewMaximizeLibrary,
+            ConfigKey(kSkinGroup, QStringLiteral("show_maximized_library")));
     pViewMenu->addAction(pViewMaximizeLibrary);
+
+    pViewMenu->addSeparator();
+
+    QString autoDJTitle = tr("Show Auto DJ");
+    QString autoDJText = tr("Switch to the Auto DJ view.");
+    auto* pViewAutoDJ = new QAction(autoDJTitle, this);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pViewAutoDJ,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("ViewMenu_ShowAutoDJ")),
+            QStringLiteral("Ctrl+9"));
+    pViewAutoDJ->setStatusTip(autoDJText);
+    pViewAutoDJ->setWhatsThis(buildWhatsThis(autoDJTitle, autoDJText));
+    pViewAutoDJ->setCheckable(false);
+    connect(pViewAutoDJ, &QAction::triggered, this, &WMainMenuBar::showAutoDJ);
+    pViewMenu->addAction(pViewAutoDJ);
 
     pViewMenu->addSeparator();
 
@@ -295,7 +409,7 @@ void WMainMenuBar::initialize() {
     // newer macOS versions there might be issues with getting F11 working.
     // https://github.com/mixxxdj/mixxx/pull/3011#issuecomment-678678328
 #ifndef __APPLE__
-    shortcuts << QKeySequence("F11");
+    shortcuts << QStringLiteral("F11");
 #endif
     QKeySequence osShortcut = QKeySequence::FullScreen;
     // Note(ronso0) Only add the OS shortcut if it's not empty and not F11.
@@ -303,13 +417,12 @@ void WMainMenuBar::initialize() {
     // key sequence to Mixxx for some reason.
     // Both adding an empty key sequence or the same sequence twice can render
     // the fullscreen shortcut nonfunctional.
-    // https://bugs.launchpad.net/mixxx/+bug/1882474  PR #3011
+    // https://github.com/mixxxdj/mixxx/issues/10005  PR #3011
     if (!osShortcut.isEmpty() && !shortcuts.contains(osShortcut)) {
         shortcuts << osShortcut;
     }
 
     pViewFullScreen->setShortcuts(shortcuts);
-    pViewFullScreen->setShortcutContext(Qt::ApplicationShortcut);
     pViewFullScreen->setCheckable(true);
     pViewFullScreen->setChecked(false);
     pViewFullScreen->setStatusTip(fullScreenText);
@@ -325,6 +438,9 @@ void WMainMenuBar::initialize() {
 
     // OPTIONS MENU
     QMenu* pOptionsMenu = new QMenu(tr("&Options"), this);
+#ifndef __APPLE__
+    connectMenuToSlotShowMenuBar(pOptionsMenu);
+#endif
 
 #ifdef __VINYLCONTROL__
     QMenu* pVinylControlMenu = new QMenu(tr("&Vinyl Control"), this);
@@ -335,15 +451,11 @@ void WMainMenuBar::initialize() {
         QString vinylControlTitle = tr("Enable Vinyl Control &%1").arg(i + 1);
         auto* vc_checkbox = new QAction(vinylControlTitle, this);
         m_vinylControlEnabledActions.push_back(vc_checkbox);
-
-        QString binding = m_pKbdConfig->getValue(
-            ConfigKey("[KeyboardShortcuts]",
-                    QString("OptionsMenu_EnableVinyl%1").arg(i + 1)),
-            vinylControlDefaultKeyBinding(i));
-        if (!binding.isEmpty()) {
-            vc_checkbox->setShortcut(QKeySequence(binding));
-            vc_checkbox->setShortcutContext(Qt::ApplicationShortcut);
-        }
+        m_pKeyboard->registerMenuBarActionSetShortcut(
+                vc_checkbox,
+                ConfigKey(QStringLiteral("[KeyboardShortcuts]"),
+                        QStringLiteral("OptionsMenu_EnableVinyl%1").arg(i + 1)),
+                vinylControlDefaultKeyBinding(i));
 
         // Either check or uncheck the vinyl control menu item depending on what
         // it was saved as.
@@ -366,11 +478,10 @@ void WMainMenuBar::initialize() {
     QString recordTitle = tr("&Record Mix");
     QString recordText = tr("Record your mix to a file");
     auto* pOptionsRecord = new QAction(recordTitle, this);
-    pOptionsRecord->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(
-                ConfigKey("[KeyboardShortcuts]", "OptionsMenu_RecordMix"),
-                tr("Ctrl+R"))));
-    pOptionsRecord->setShortcutContext(Qt::ApplicationShortcut);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pOptionsRecord,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("OptionsMenu_RecordMix")),
+            QStringLiteral("Ctrl+R"));
     pOptionsRecord->setCheckable(true);
     pOptionsRecord->setStatusTip(recordText);
     pOptionsRecord->setWhatsThis(buildWhatsThis(recordTitle, recordText));
@@ -385,12 +496,11 @@ void WMainMenuBar::initialize() {
     QString broadcastingTitle = tr("Enable Live &Broadcasting");
     QString broadcastingText = tr("Stream your mixes to a shoutcast or icecast server");
     auto* pOptionsBroadcasting = new QAction(broadcastingTitle, this);
-    pOptionsBroadcasting->setShortcut(
-            QKeySequence(m_pKbdConfig->getValue(
-                    ConfigKey("[KeyboardShortcuts]",
-                              "OptionsMenu_EnableLiveBroadcasting"),
-                    tr("Ctrl+L"))));
-    pOptionsBroadcasting->setShortcutContext(Qt::ApplicationShortcut);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pOptionsBroadcasting,
+            ConfigKey(kKbdShortcutsGroup,
+                    QStringLiteral("OptionsMenu_EnableLiveBroadcasting")),
+            tr("Ctrl+L"));
     pOptionsBroadcasting->setCheckable(true);
     pOptionsBroadcasting->setStatusTip(broadcastingText);
     pOptionsBroadcasting->setWhatsThis(buildWhatsThis(broadcastingTitle, broadcastingText));
@@ -407,19 +517,25 @@ void WMainMenuBar::initialize() {
 
     QString keyboardShortcutTitle = tr("Enable &Keyboard Shortcuts");
     QString keyboardShortcutText = tr("Toggles keyboard shortcuts on or off");
-    bool keyboardShortcutsEnabled = m_pConfig->getValueString(
-        ConfigKey("[Keyboard]", "Enabled")) == "1";
+    // Note: use the same default value in KeyboardEventFilter ctor so that this
+    // action and KeyboardEventFilter are in sync.
+    bool keyboardShortcutsEnabled =
+            m_pConfig->getValue(ConfigKey(QStringLiteral("[Keyboard]"),
+                                        QStringLiteral("Enabled")),
+                    true);
     auto* pOptionsKeyboard = new QAction(keyboardShortcutTitle, this);
-    pOptionsKeyboard->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(
-                ConfigKey("[KeyboardShortcuts]", "OptionsMenu_EnableShortcuts"),
-                tr("Ctrl+`"))));
-    pOptionsKeyboard->setShortcutContext(Qt::ApplicationShortcut);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pOptionsKeyboard,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("OptionsMenu_EnableShortcuts")),
+            QStringLiteral("Ctrl+`"));
     pOptionsKeyboard->setCheckable(true);
     pOptionsKeyboard->setChecked(keyboardShortcutsEnabled);
     pOptionsKeyboard->setStatusTip(keyboardShortcutText);
     pOptionsKeyboard->setWhatsThis(buildWhatsThis(keyboardShortcutTitle, keyboardShortcutText));
-    connect(pOptionsKeyboard, &QAction::triggered, this, &WMainMenuBar::toggleKeyboardShortcuts);
+    connect(pOptionsKeyboard,
+            &QAction::triggered,
+            m_pKeyboard.get(),
+            &KeyboardEventFilter::setEnabled);
 
     pOptionsMenu->addAction(pOptionsKeyboard);
 
@@ -428,11 +544,10 @@ void WMainMenuBar::initialize() {
     QString preferencesTitle = tr("&Preferences");
     QString preferencesText = tr("Change Mixxx settings (e.g. playback, MIDI, controls)");
     auto* pOptionsPreferences = new QAction(preferencesTitle, this);
-    pOptionsPreferences->setShortcut(
-        QKeySequence(m_pKbdConfig->getValue(
-                ConfigKey("[KeyboardShortcuts]", "OptionsMenu_Preferences"),
-                showPreferencesKeyBinding())));
-    pOptionsPreferences->setShortcutContext(Qt::ApplicationShortcut);
+    m_pKeyboard->registerMenuBarActionSetShortcut(
+            pOptionsPreferences,
+            ConfigKey(kKbdShortcutsGroup, QStringLiteral("OptionsMenu_Preferences")),
+            showPreferencesKeyBinding());
     pOptionsPreferences->setStatusTip(preferencesText);
     pOptionsPreferences->setWhatsThis(buildWhatsThis(preferencesTitle, preferencesText));
     pOptionsPreferences->setMenuRole(QAction::PreferencesRole);
@@ -444,14 +559,17 @@ void WMainMenuBar::initialize() {
     // DEVELOPER MENU
     if (CmdlineArgs::Instance().getDeveloper()) {
         QMenu* pDeveloperMenu = new QMenu(tr("&Developer"), this);
+#ifndef __APPLE__
+        connectMenuToSlotShowMenuBar(pDeveloperMenu);
+#endif
 
         QString reloadSkinTitle = tr("&Reload Skin");
         QString reloadSkinText = tr("Reload the skin");
         auto* pDeveloperReloadSkin = new QAction(reloadSkinTitle, this);
-        pDeveloperReloadSkin->setShortcut(
-            QKeySequence(m_pKbdConfig->getValue(
-                    ConfigKey("[KeyboardShortcuts]", "OptionsMenu_ReloadSkin"),
-                    tr("Ctrl+Shift+R"))));
+        m_pKeyboard->registerMenuBarActionSetShortcut(
+                pDeveloperReloadSkin,
+                ConfigKey(kKbdShortcutsGroup, QStringLiteral("OptionsMenu_ReloadSkin")),
+                QStringLiteral("Ctrl+Shift+R"));
         pDeveloperReloadSkin->setShortcutContext(Qt::ApplicationShortcut);
         pDeveloperReloadSkin->setStatusTip(reloadSkinText);
         pDeveloperReloadSkin->setWhatsThis(buildWhatsThis(reloadSkinTitle, reloadSkinText));
@@ -461,10 +579,10 @@ void WMainMenuBar::initialize() {
         QString developerToolsTitle = tr("Developer &Tools");
         QString developerToolsText = tr("Opens the developer tools dialog");
         auto* pDeveloperTools = new QAction(developerToolsTitle, this);
-        pDeveloperTools->setShortcut(
-            QKeySequence(m_pKbdConfig->getValue(
-                    ConfigKey("[KeyboardShortcuts]", "OptionsMenu_DeveloperTools"),
-                    tr("Ctrl+Shift+T"))));
+        m_pKeyboard->registerMenuBarActionSetShortcut(
+                pDeveloperTools,
+                ConfigKey(kKbdShortcutsGroup, QStringLiteral("OptionsMenu_DeveloperTools")),
+                QStringLiteral("Ctrl+Shift+T"));
         pDeveloperTools->setShortcutContext(Qt::ApplicationShortcut);
         pDeveloperTools->setCheckable(true);
         pDeveloperTools->setChecked(false);
@@ -481,10 +599,10 @@ void WMainMenuBar::initialize() {
         QString enableExperimentToolsText = tr(
             "Enables experiment mode. Collects stats in the EXPERIMENT tracking bucket.");
         auto* pDeveloperStatsExperiment = new QAction(enableExperimentTitle, this);
-        pDeveloperStatsExperiment->setShortcut(
-            QKeySequence(m_pKbdConfig->getValue(
-                    ConfigKey("[KeyboardShortcuts]", "OptionsMenu_DeveloperStatsExperiment"),
-                    tr("Ctrl+Shift+E"))));
+        m_pKeyboard->registerMenuBarActionSetShortcut(pDeveloperStatsExperiment,
+                ConfigKey(kKbdShortcutsGroup,
+                        QStringLiteral("OptionsMenu_DeveloperStatsExperiment")),
+                QStringLiteral("Ctrl+Shift+E"));
         pDeveloperStatsExperiment->setShortcutContext(Qt::ApplicationShortcut);
         pDeveloperStatsExperiment->setStatusTip(enableExperimentToolsText);
         pDeveloperStatsExperiment->setWhatsThis(buildWhatsThis(
@@ -501,10 +619,10 @@ void WMainMenuBar::initialize() {
         QString enableBaseToolsText = tr(
             "Enables base mode. Collects stats in the BASE tracking bucket.");
         auto* pDeveloperStatsBase = new QAction(enableBaseTitle, this);
-        pDeveloperStatsBase->setShortcut(
-            QKeySequence(m_pKbdConfig->getValue(
-                    ConfigKey("[KeyboardShortcuts]", "OptionsMenu_DeveloperStatsBase"),
-                    tr("Ctrl+Shift+B"))));
+        m_pKeyboard->registerMenuBarActionSetShortcut(
+                pDeveloperStatsBase,
+                ConfigKey(kKbdShortcutsGroup, QStringLiteral("OptionsMenu_DeveloperStatsBase")),
+                QStringLiteral("Ctrl+Shift+B"));
         pDeveloperStatsBase->setShortcutContext(Qt::ApplicationShortcut);
         pDeveloperStatsBase->setStatusTip(enableBaseToolsText);
         pDeveloperStatsBase->setWhatsThis(buildWhatsThis(
@@ -517,16 +635,17 @@ void WMainMenuBar::initialize() {
                 &WMainMenuBar::slotDeveloperStatsBase);
         pDeveloperMenu->addAction(pDeveloperStatsBase);
 
-        // "D" cannont be used with Alt here as it is already by the Developer menu
+        // "D" cannot be used with Alt here as it is already by the Developer menu
         QString scriptDebuggerTitle = tr("Deb&ugger Enabled");
         QString scriptDebuggerText = tr("Enables the debugger during skin parsing");
-        bool scriptDebuggerEnabled = m_pConfig->getValueString(
-            ConfigKey("[ScriptDebugger]", "Enabled")) == "1";
+        bool scriptDebuggerEnabled = m_pConfig->getValue<bool>(ConfigKey(
+                QStringLiteral("[ScriptDebugger]"),
+                QStringLiteral("Enabled")));
         auto* pDeveloperDebugger = new QAction(scriptDebuggerTitle, this);
-        pDeveloperDebugger->setShortcut(
-            QKeySequence(m_pKbdConfig->getValue(
-                    ConfigKey("[KeyboardShortcuts]", "DeveloperMenu_EnableDebugger"),
-                    tr("Ctrl+Shift+D"))));
+        m_pKeyboard->registerMenuBarActionSetShortcut(
+                pDeveloperDebugger,
+                ConfigKey(kKbdShortcutsGroup, QStringLiteral("DeveloperMenu_EnableDebugger")),
+                QStringLiteral("Ctrl+Shift+D"));
         pDeveloperDebugger->setShortcutContext(Qt::ApplicationShortcut);
         pDeveloperDebugger->setWhatsThis(buildWhatsThis(keyboardShortcutTitle, keyboardShortcutText));
         pDeveloperDebugger->setCheckable(true);
@@ -545,6 +664,9 @@ void WMainMenuBar::initialize() {
 
     // HELP MENU
     QMenu* pHelpMenu = new QMenu(tr("&Help"), this);
+#ifndef __APPLE__
+    connectMenuToSlotShowMenuBar(pHelpMenu);
+#endif
 
     QString externalLinkSuffix;
 #ifndef __APPLE__
@@ -554,30 +676,15 @@ void WMainMenuBar::initialize() {
     externalLinkSuffix = QChar(' ') + QChar(0x2197); // north-east arrow
 #endif
 
-    //: menu title
-    QString keywheelTitle = tr("Show Keywheel");
-    //: tooltip text
-    QString keywheelText = tr("Show keywheel");
-    m_pViewKeywheel = new QAction(keywheelTitle, this);
-    m_pViewKeywheel->setCheckable(true);
-    m_pViewKeywheel->setShortcut(
-            QKeySequence(m_pKbdConfig->getValue(
-                    ConfigKey("[KeyboardShortcuts]", "ViewMenu_ShowKeywheel"),
-                    tr("F12", "Menubar|View|Show Keywheel"))));
-    m_pViewKeywheel->setShortcutContext(Qt::ApplicationShortcut);
-    m_pViewKeywheel->setStatusTip(keywheelText);
-    m_pViewKeywheel->setWhatsThis(buildWhatsThis(keywheelTitle, keywheelText));
-    connect(m_pViewKeywheel, &QAction::triggered, this, &WMainMenuBar::showKeywheel);
-    pHelpMenu->addAction(m_pViewKeywheel);
-
     // Community Support
     QString supportTitle = tr("&Community Support") + externalLinkSuffix;
     QString supportText = tr("Get help with Mixxx");
     auto* pHelpSupport = new QAction(supportTitle, this);
     pHelpSupport->setStatusTip(supportText);
     pHelpSupport->setWhatsThis(buildWhatsThis(supportTitle, supportText));
-    connect(pHelpSupport, &QAction::triggered,
-            this, [this] { slotVisitUrl(MIXXX_SUPPORT_URL); });
+    connect(pHelpSupport, &QAction::triggered, this, [this] {
+        slotVisitUrl(QUrl(MIXXX_SUPPORT_URL));
+    });
     pHelpMenu->addAction(pHelpSupport);
 
     // User Manual
@@ -592,7 +699,7 @@ void WMainMenuBar::initialize() {
     pHelpManual->setStatusTip(manualText);
     pHelpManual->setWhatsThis(buildWhatsThis(manualTitle, manualText));
     connect(pHelpManual, &QAction::triggered, this, [this, manualUrl] {
-        slotVisitUrl(manualUrl.toString());
+        slotVisitUrl(manualUrl);
     });
     pHelpMenu->addAction(pHelpManual);
 
@@ -612,9 +719,22 @@ void WMainMenuBar::initialize() {
             &QAction::triggered,
             this,
             [this, keyboardShortcutsUrl] {
-                slotVisitUrl(keyboardShortcutsUrl.toString());
+                slotVisitUrl(keyboardShortcutsUrl);
             });
     pHelpMenu->addAction(pHelpKbdShortcuts);
+
+    // User Settings Directory
+    const QString& settingsDirPath = m_pConfig->getSettingsPath();
+    QString settingsDirTitle = tr("&Settings directory");
+    QString settingsDirText = tr("Open the Mixxx user settings directory.");
+    auto* pHelpSettingsDir = new QAction(settingsDirTitle, this);
+    pHelpSettingsDir->setMenuRole(QAction::NoRole);
+    pHelpSettingsDir->setStatusTip(settingsDirText);
+    pHelpSettingsDir->setWhatsThis(buildWhatsThis(settingsDirTitle, settingsDirText));
+    connect(pHelpSettingsDir, &QAction::triggered, this, [this, settingsDirPath] {
+        slotVisitUrl(QUrl::fromLocalFile(settingsDirPath));
+    });
+    pHelpMenu->addAction(pHelpSettingsDir);
 
     // Translate This Application
     QString translateTitle = tr("&Translate This Application") + externalLinkSuffix;
@@ -622,8 +742,9 @@ void WMainMenuBar::initialize() {
     auto* pHelpTranslation = new QAction(translateTitle, this);
     pHelpTranslation->setStatusTip(translateText);
     pHelpTranslation->setWhatsThis(buildWhatsThis(translateTitle, translateText));
-    connect(pHelpTranslation, &QAction::triggered,
-            this, [this] { slotVisitUrl(MIXXX_TRANSLATION_URL); });
+    connect(pHelpTranslation, &QAction::triggered, this, [this] {
+        slotVisitUrl(QUrl(MIXXX_TRANSLATION_URL));
+    });
     pHelpMenu->addAction(pHelpTranslation);
 
     pHelpMenu->addSeparator();
@@ -638,10 +759,35 @@ void WMainMenuBar::initialize() {
 
     pHelpMenu->addAction(pHelpAboutApp);
     addMenu(pHelpMenu);
+
+#ifndef __APPLE__
+    // Watch focus changes to hide the menubar as soon as all menus are closed,
+    // e.g. when an action was triggered or when all menus are closed by pressing
+    // Escape or clicking anywhere else
+    connect(qApp,
+            &QApplication::focusWindowChanged,
+            this,
+            [this]() {
+                if (!isNativeMenuBar() && height() > 0 && !activeAction()) {
+                    hideMenuBar();
+                }
+            });
+    // ... and when the focus widget changes (main window or dialogs)
+    connect(qApp,
+            // This would work, too, but unfortunately this is also emitted on
+            // leaveEvent of WStarRating in the library.
+            // &QApplication::focusObjectChanged,
+            &QApplication::focusChanged,
+            this,
+            [this]() {
+                if (!isNativeMenuBar() && height() > 0 && !activeAction()) {
+                    hideMenuBar();
+                }
+            });
+#endif
 }
 
-void WMainMenuBar::onKeywheelChange(int state) {
-    Q_UNUSED(state);
+void WMainMenuBar::onKeywheelChange(int) {
     m_pViewKeywheel->setChecked(false);
 }
 
@@ -678,12 +824,95 @@ void WMainMenuBar::onDeveloperToolsHidden() {
 }
 
 void WMainMenuBar::onFullScreenStateChange(bool fullscreen) {
+#ifndef __APPLE__
+    // always try to hide the menubar when we switched
+    hideMenuBar();
+#endif
     emit internalFullScreenStateChange(fullscreen);
 }
 
+#ifndef __APPLE__
+void WMainMenuBar::connectMenuToSlotShowMenuBar(const QMenu* pMenu) {
+    // If a menu hotkey like Alt+F(ile) is pressed while the menubar is hidden,
+    // show the menubar and open the requested menu. See showMenuBar() for details.
+
+    // NOTE(ronso0) Test with xfwm4 and other window managers if you change this
+    // code or think you found alternative ways to toggle the menubar!
+    // In Gnome for example, when highlighting (pressed Alt only) or activating
+    // menus (Alt combos), the menubar receives focusIn events (even while it is
+    // hidden), and focusOut events respectively when closing menus. Hence we
+    // could simply show/hide the menubar in QMenuBar::focusInEvent() and focusoutEvent().
+    // However, with xfwm4 for example, menus are activated directly, i.e. the
+    // menubar doesn't receive focus change events.
+    connect(pMenu,
+            &QMenu::aboutToShow,
+            this,
+            [this]() {
+                if (!isNativeMenuBar() && height() <= 0) {
+                    showMenuBar();
+                }
+            });
+}
+
+void WMainMenuBar::slotToggleMenuBar() {
+    if (isNativeMenuBar()) {
+        return;
+    }
+
+    if (height() > 0) {
+        hideMenuBar();
+    } else {
+        showMenuBar();
+    }
+}
+
+void WMainMenuBar::showMenuBar() {
+    if (isNativeMenuBar()) {
+        return;
+    }
+    // Note: the resulting resizeEvent() calls QMenuBarPrivate::updateGeometries
+    // which resets currentAction() to nullptr. So in case the menubar is shown
+    // in response to a specific menu hotkey (Alt-F), or pressing Alt opens the
+    // first menu (File) (depends on OS / window manager), the current action
+    // will be reset to null and menus can't be switched with Left/Right keys
+    // anymore, i.e. we'd be stuck in the triggered menu.
+    // Workaround: reselect the active action after unhiding. It can be none,
+    // user-requested (hotkey) or auto-selected (first menu's first action).
+    QAction* pAct = activeAction();
+    setMinimumHeight(sizeHint().height());
+    // If there was a menu selected before, reselect that.
+    // Note: with nullptr this would be a no-op. Though, even if no menu is
+    // selected, hovering a menu would instantly open that (no click required).
+    if (pAct) {
+        setActiveAction(pAct);
+    }
+    // TODO Alternatively, activate the first menu?
+    // setActiveAction(pAct ? pAct : actions().first());
+}
+
+void WMainMenuBar::hideMenuBar() {
+    if (isNativeMenuBar()) {
+        return;
+    }
+    if (m_pConfig->getValue<bool>(kHideMenuCfgKey, false)) {
+        // don't use setHidden(true) because Alt hotkeys wouldn't work anymore
+        setFixedHeight(0);
+    }
+}
+
+void WMainMenuBar::slotAutoHideMenuBarToggled(bool autoHide) {
+    m_pConfig->setValue(kHideMenuCfgKey, autoHide);
+    // Trigger slotUpdateMenuBarAltKeyConnection() inorder to get Alt work immediately
+    emit menubarAutoHideChanged(autoHide);
+    // Just in case it was hidden after toggling the menu action
+    if (!autoHide) {
+        showMenuBar();
+    }
+}
+#endif
+
 void WMainMenuBar::onVinylControlDeckEnabledStateChange(int deck, bool enabled) {
-    if (deck < 0 || deck >= m_vinylControlEnabledActions.size()) {
-        DEBUG_ASSERT(false);
+    VERIFY_OR_DEBUG_ASSERT(deck >= 0 && deck < m_vinylControlEnabledActions.size()) {
         return;
     }
     m_vinylControlEnabledActions.at(deck)->setChecked(enabled);
@@ -706,12 +935,12 @@ void WMainMenuBar::slotDeveloperStatsExperiment(bool enable) {
 }
 
 void WMainMenuBar::slotDeveloperDebugger(bool toggle) {
-    m_pConfig->set(ConfigKey("[ScriptDebugger]","Enabled"),
-                   ConfigValue(toggle ? 1 : 0));
+    m_pConfig->setValue(ConfigKey(QStringLiteral("[ScriptDebugger]"), QStringLiteral("Enabled")),
+            toggle);
 }
 
-void WMainMenuBar::slotVisitUrl(const QString& url) {
-    QDesktopServices::openUrl(QUrl(url));
+void WMainMenuBar::slotVisitUrl(const QUrl& url) {
+    mixxx::DesktopHelper::openUrl(url);
 }
 
 void WMainMenuBar::createVisibilityControl(QAction* pAction,
@@ -721,6 +950,14 @@ void WMainMenuBar::createVisibilityControl(QAction* pAction,
             &WMainMenuBar::internalOnNewSkinLoaded,
             pConnection,
             &VisibilityControlConnection::slotReconnectControl);
+#ifdef __LINUX__
+    // reconnect when menu bar was recreated after toggling fullscreen
+    // so all hotkeys and menu actions continue to work
+    connect(this,
+            &WMainMenuBar::internalFullScreenStateChange,
+            pConnection,
+            &VisibilityControlConnection::slotReconnectControl);
+#endif
     connect(this,
             &WMainMenuBar::internalOnNewSkinAboutToLoad,
             pConnection,
@@ -729,11 +966,11 @@ void WMainMenuBar::createVisibilityControl(QAction* pAction,
 
 void WMainMenuBar::onNumberOfDecksChanged(int decks) {
     int deck = 0;
-    for (QAction* pVinylControlEnabled : qAsConst(m_vinylControlEnabledActions)) {
+    for (QAction* pVinylControlEnabled : std::as_const(m_vinylControlEnabledActions)) {
         pVinylControlEnabled->setVisible(deck++ < decks);
     }
     deck = 0;
-    for (QAction* pLoadToDeck : qAsConst(m_loadToDeckActions)) {
+    for (QAction* pLoadToDeck : std::as_const(m_loadToDeckActions)) {
         pLoadToDeck->setVisible(deck++ < decks);
     }
 }

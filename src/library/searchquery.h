@@ -1,23 +1,28 @@
 #ifndef SEARCHQUERY_H
 #define SEARCHQUERY_H
 
+#include <QDateTime>
 #include <QList>
-#include <QRegExp>
 #include <QSqlDatabase>
 #include <QString>
 #include <QStringList>
+#include <memory>
 #include <utility>
 #include <vector>
 
-#include "library/trackset/crate/cratestorage.h"
 #include "proto/keys.pb.h"
 #include "track/track_decl.h"
 #include "util/assert.h"
-#include "util/memory.h"
+
+class CrateStorage;
+class TrackId;
 
 const QString kMissingFieldSearchTerm = "\"\""; // "" searches for an empty string
 
-QVariant getTrackValueForColumn(const TrackPointer& pTrack, const QString& column);
+enum class StringMatch {
+    Contains = 0,
+    Equals,
+};
 
 class QueryNode {
   public:
@@ -29,8 +34,6 @@ class QueryNode {
 
   protected:
     QueryNode() = default;
-
-    static QString concatSqlClauses(const QStringList& sqlClauses, const QString& sqlConcatOp);
 };
 
 class GroupNode : public QueryNode {
@@ -77,7 +80,8 @@ class TextFilterNode : public QueryNode {
   public:
     TextFilterNode(const QSqlDatabase& database,
             const QStringList& sqlColumns,
-            const QString& argument);
+            const QString& argument,
+            const StringMatch matchMode = StringMatch::Contains);
 
     bool match(const TrackPointer& pTrack) const override;
     QString toSql() const override;
@@ -86,6 +90,7 @@ class TextFilterNode : public QueryNode {
     QSqlDatabase m_database;
     QStringList m_sqlColumns;
     QString m_argument;
+    StringMatch m_matchMode;
 };
 
 class NullOrEmptyTextFilterNode : public QueryNode {
@@ -150,7 +155,6 @@ class NumericFilterNode : public QueryNode {
     // derived classes.
     void init(QString argument);
 
-  private:
     virtual double parse(const QString& arg, bool* ok);
 
     QStringList m_sqlColumns;
@@ -181,6 +185,73 @@ class DurationFilterNode : public NumericFilterNode {
     double parse(const QString& arg, bool* ok) override;
 };
 
+// BPM filter that supports fuzzy matching via ~ prefix.
+// If no operator is provided (bpm:123) it also finds half & double BPM matches.
+// Half/double values aren't integers, int ranges are used. E.g. bpm:123.1 finds
+// 61-61, 123.1 and 246-247 BPM
+class BpmFilterNode : public QueryNode {
+  public:
+    static constexpr double kRelativeRangeDefault = 0.06;
+    static void setBpmRelativeRange(double range);
+
+    BpmFilterNode(
+            QString& argument,
+            bool fuzzy,
+            bool negate = false,
+            const QSqlDatabase& database = QSqlDatabase());
+
+    enum class MatchMode {
+        Invalid,
+        Null,              // bpm:- | bpm:000.0 | bpm:0,0 | bpm:""
+        Explicit,          // bpm:=120
+        ExplicitStrict,    // bpm:=120.0
+        Fuzzy,             // ~bpm:120
+        Range,             // bpm:120-130
+        HalveDouble,       // bpm:120
+        HalveDoubleStrict, // bpm:120.0
+        Operator,          // bpm:<=120
+        Locked,            // bpm:locked
+        Constant,          // bpm:const|constant
+    };
+
+// Silences GCC's psabi note about how std::pair<double, double> is passed
+// Due to ABI change between GCC versions. Read more in GCC bug 94383
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpsabi"
+#endif
+
+    // Allows WSearchRelatedTracksMenu to construct the QAction title
+    std::pair<double, double> getBpmRange() const {
+        return std::pair<double, double>(m_rangeLower, m_rangeUpper);
+    }
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
+    QString toSql() const override;
+
+  private:
+    bool match(const TrackPointer& pTrack) const override;
+
+    QSqlDatabase m_database;
+
+    MatchMode m_matchMode;
+
+    QString m_operator;
+
+    double m_bpm;
+    double m_rangeLower;
+    double m_rangeUpper;
+    double m_bpmHalfLower;
+    double m_bpmHalfUpper;
+    double m_bpmDoubleLower;
+    double m_bpmDoubleUpper;
+
+    static double s_relativeRange;
+};
+
 class KeyFilterNode : public QueryNode {
   public:
     KeyFilterNode(mixxx::track::io::key::ChromaticKey key, bool fuzzy);
@@ -201,10 +272,9 @@ class SqlNode : public QueryNode {
             : m_sql(sqlExpression) {
     }
 
-    bool match(const TrackPointer& pTrack) const override {
+    bool match([[maybe_unused]] const TrackPointer& pTrack) const override {
         // We are usually embedded in an AND node so if we don't match
         // everything then we block everything.
-        Q_UNUSED(pTrack);
         return true;
     }
 
@@ -214,6 +284,30 @@ class SqlNode : public QueryNode {
 
   private:
     QString m_sql;
+};
+
+class YearFilterNode : public NumericFilterNode {
+  public:
+    YearFilterNode(const QStringList& sqlColumns, const QString& argument);
+    QString toSql() const override;
+};
+
+class DateAddedFilterNode : public QueryNode {
+  public:
+    DateAddedFilterNode(QString& argument);
+    bool match(const TrackPointer& pTrack) const override;
+    QString toSql() const override;
+
+  private:
+    QDateTime parseDate(const QString& dateStr) const;
+    QString dateStringIsoNoZ(const QDateTime& date) const;
+
+    bool m_operatorQuery;
+    bool m_equalsQuery;
+    QString m_operator;
+    QDateTime m_opDate;
+    QDateTime m_dateStart;
+    QDateTime m_dateEnd;
 };
 
 #endif /* SEARCHQUERY_H */

@@ -1,6 +1,9 @@
 #pragma once
 
-#include "controllers/controller.h"
+#include <QList>
+#include <QObject>
+
+class Controller;
 
 /// Base class handling discovery and enumeration of DJ controllers.
 ///
@@ -15,10 +18,4 @@ class ControllerEnumerator : public QObject {
     virtual ~ControllerEnumerator();
 
     virtual QList<Controller*> queryDevices() = 0;
-
-    // Sub-classes return true here if their devices must be polled to get data
-    // from the controller.
-    virtual bool needPolling() {
-        return false;
-    }
 };

@@ -1,21 +1,16 @@
 #include "widget/wwaveformviewer.h"
 
-#include <QDomNode>
 #include <QDragEnterEvent>
 #include <QEvent>
-#include <QMimeData>
-#include <QPainter>
-#include <QUrl>
-#include <QtDebug>
 
-#include "control/controlobject.h"
 #include "control/controlproxy.h"
 #include "moc_wwaveformviewer.cpp"
-#include "track/track.h"
 #include "util/dnd.h"
 #include "util/math.h"
 #include "waveform/waveformwidgetfactory.h"
 #include "waveform/widgets/waveformwidgetabstract.h"
+#include "widget/wcuemenupopup.h"
+#include "widget/wglwidget.h"
 
 WWaveformViewer::WWaveformViewer(
         const QString& group,
@@ -28,7 +23,7 @@ WWaveformViewer::WWaveformViewer(
           m_bScratching(false),
           m_bBending(false),
           m_pCueMenuPopup(make_parented<WCueMenuPopup>(pConfig, this)),
-          m_waveformWidget(nullptr) {
+          m_pWaveformWidget(nullptr) {
     setMouseTracking(true);
     setAcceptDrops(true);
     m_pZoom = new ControlProxy(group, "waveform_zoom", this, ControlFlag::NoAssertIfMissing);
@@ -41,8 +36,11 @@ WWaveformViewer::WWaveformViewer(
     m_pWheel = new ControlProxy(
             group, "wheel", this, ControlFlag::NoAssertIfMissing);
     m_pPlayEnabled = new ControlProxy(group, "play", this, ControlFlag::NoAssertIfMissing);
+    m_pPassthroughEnabled = make_parented<ControlProxy>(group, "passthrough", this);
+    m_pPassthroughEnabled->connectValueChanged(this, &WWaveformViewer::passthroughChanged);
 
     setAttribute(Qt::WA_OpaquePaintEvent);
+    setFocusPolicy(Qt::NoFocus);
 }
 
 WWaveformViewer::~WWaveformViewer() {
@@ -50,20 +48,34 @@ WWaveformViewer::~WWaveformViewer() {
 }
 
 void WWaveformViewer::setup(const QDomNode& node, const SkinContext& context) {
-    if (m_waveformWidget) {
-        m_waveformWidget->setup(node, context);
+    if (m_pWaveformWidget) {
+        m_pWaveformWidget->setup(node, context);
+        m_dimBrightThreshold = m_pWaveformWidget->getDimBrightThreshold();
     }
-    m_dimBrightThreshold = m_waveformWidget->getDimBrightThreshold();
 }
 
-void WWaveformViewer::resizeEvent(QResizeEvent* /*event*/) {
-    if (m_waveformWidget) {
-        m_waveformWidget->resize(width(), height());
+void WWaveformViewer::resizeEvent(QResizeEvent*) {
+    if (m_pWaveformWidget) {
+        // Note m_waveformWidget is a WaveformWidgetAbstract,
+        // so this calls the method of WaveformWidgetAbstract,
+        // note of the derived waveform widgets which are also
+        // a QWidget, though that will be called directly.
+        m_pWaveformWidget->resize(width(), height());
+    }
+}
+
+void WWaveformViewer::showEvent(QShowEvent*) {
+    if (m_pWaveformWidget) {
+        // We leave it up to Qt to set the size of the derived
+        // waveform widget, but we still need to set the size
+        // of the renderer.
+        m_pWaveformWidget->resizeRenderer(
+                width(), height(), devicePixelRatioF());
     }
 }
 
 void WWaveformViewer::mousePressEvent(QMouseEvent* event) {
-    if (!m_waveformWidget) {
+    if (!m_pWaveformWidget || m_pWaveformWidget->getType() == WaveformWidgetType::Empty) {
         return;
     }
 
@@ -77,25 +89,27 @@ void WWaveformViewer::mousePressEvent(QMouseEvent* event) {
             m_bBending = false;
         }
         m_bScratching = true;
-        int eventPosValue = m_waveformWidget->getOrientation() == Qt::Horizontal ?
-                    event->pos().x() : event->pos().y();
-        double audioSamplePerPixel = m_waveformWidget->getAudioSamplePerPixel();
+        int eventPosValue =
+                m_pWaveformWidget->getOrientation() == Qt::Horizontal
+                ? event->pos().x()
+                : event->pos().y();
+        double audioSamplePerPixel = m_pWaveformWidget->getAudioSamplePerPixel();
         double targetPosition = -1.0 * eventPosValue * audioSamplePerPixel * 2;
         m_pScratchPosition->set(targetPosition);
-        m_pScratchPositionEnable->slotSet(1.0);
+        m_pScratchPositionEnable->set(1.0);
     } else if (event->button() == Qt::RightButton) {
-        const auto currentTrack = m_waveformWidget->getTrackInfo();
+        const auto currentTrack = m_pWaveformWidget->getTrackInfo();
         if (!isPlaying() && m_pHoveredMark) {
             auto cueAtClickPos = getCuePointerFromCueMark(m_pHoveredMark);
             if (cueAtClickPos) {
-                m_pCueMenuPopup->setTrackAndCue(currentTrack, cueAtClickPos);
-                m_pCueMenuPopup->popup(event->globalPos());
+                m_pCueMenuPopup->setTrackCueGroup(currentTrack, cueAtClickPos, m_group);
+                m_pCueMenuPopup->popup(event->globalPosition().toPoint());
             }
         } else {
             // If we are scratching then disable and reset because the two shouldn't
             // be used at once.
             if (m_bScratching) {
-                m_pScratchPositionEnable->slotSet(0.0);
+                m_pScratchPositionEnable->set(0.0);
                 m_bScratching = false;
             }
             m_pWheel->setParameter(0.5);
@@ -110,23 +124,24 @@ void WWaveformViewer::mousePressEvent(QMouseEvent* event) {
 }
 
 void WWaveformViewer::mouseMoveEvent(QMouseEvent* event) {
-    if (!m_waveformWidget) {
+    if (!m_pWaveformWidget || m_pWaveformWidget->getType() == WaveformWidgetType::Empty) {
         return;
     }
 
     // Only send signals for mouse moving if the left button is pressed
     if (m_bScratching) {
-        int eventPosValue = m_waveformWidget->getOrientation() == Qt::Horizontal ?
-                    event->pos().x() : event->pos().y();
+        int eventPosValue =
+                m_pWaveformWidget->getOrientation() == Qt::Horizontal
+                ? event->pos().x()
+                : event->pos().y();
         // Adjusts for one-to-one movement.
-        double audioSamplePerPixel = m_waveformWidget->getAudioSamplePerPixel();
+        double audioSamplePerPixel = m_pWaveformWidget->getAudioSamplePerPixel();
         double targetPosition = -1.0 * eventPosValue * audioSamplePerPixel * 2;
         //qDebug() << "Target:" << targetPosition;
         m_pScratchPosition->set(targetPosition);
     } else if (m_bBending) {
         QPoint diff = event->pos() - m_mouseAnchor;
-        int diffValue = m_waveformWidget->getOrientation() == Qt::Horizontal ?
-                    diff.x() : diff.y();
+        int diffValue = m_pWaveformWidget->getOrientation() == Qt::Horizontal ? diff.x() : diff.y();
         // Start at the middle of [0.0, 1.0], and emit values based on how far
         // the mouse has traveled horizontally. Note, for legacy (MIDI) reasons,
         // this is tuned to 127.
@@ -140,7 +155,7 @@ void WWaveformViewer::mouseMoveEvent(QMouseEvent* event) {
         m_pWheel->setParameter(v);
     } else if (!isPlaying()) {
         WaveformMarkPointer pMark;
-        pMark = m_waveformWidget->getCueMarkAtPoint(event->pos());
+        pMark = m_pWaveformWidget->getCueMarkAtPoint(event->pos());
         if (pMark && getCuePointerFromCueMark(pMark)) {
             if (!m_pHoveredMark) {
                 m_pHoveredMark = pMark;
@@ -174,22 +189,26 @@ void WWaveformViewer::mouseReleaseEvent(QMouseEvent* /*event*/) {
     setCursor(Qt::ArrowCursor);
 }
 
-void WWaveformViewer::wheelEvent(QWheelEvent *event) {
-    if (m_waveformWidget) {
+void WWaveformViewer::wheelEvent(QWheelEvent* event) {
+    if (m_pWaveformWidget) {
         if (event->angleDelta().y() > 0) {
-            onZoomChange(m_waveformWidget->getZoomFactor() * 1.05);
-        } else {
-            onZoomChange(m_waveformWidget->getZoomFactor() / 1.05);
+            onZoomChange(m_pWaveformWidget->getZoom() / 1.05);
+        } else if (event->angleDelta().y() < 0) {
+            onZoomChange(m_pWaveformWidget->getZoom() * 1.05);
         }
     }
 }
 
-void WWaveformViewer::dragEnterEvent(QDragEnterEvent* event) {
-    DragAndDropHelper::handleTrackDragEnterEvent(event, m_group, m_pConfig);
+void WWaveformViewer::dragEnterEvent(QDragEnterEvent* pEvent) {
+    DragAndDropHelper::handleTrackDragEnterEvent(pEvent, m_group, m_pConfig);
 }
 
-void WWaveformViewer::dropEvent(QDropEvent* event) {
-    DragAndDropHelper::handleTrackDropEvent(event, *this, m_group, m_pConfig);
+void WWaveformViewer::dropEvent(QDropEvent* pEvent) {
+    DragAndDropHelper::handleTrackDropEvent(pEvent, *this, m_group, m_pConfig);
+}
+
+bool WWaveformViewer::handleDragAndDropEventFromWindow(QEvent* pEvent) {
+    return event(pEvent);
 }
 
 void WWaveformViewer::leaveEvent(QEvent*) {
@@ -200,16 +219,27 @@ void WWaveformViewer::leaveEvent(QEvent*) {
 }
 
 void WWaveformViewer::slotTrackLoaded(TrackPointer track) {
-    if (m_waveformWidget) {
-        m_waveformWidget->setTrack(track);
+    if (m_pWaveformWidget) {
+        m_pWaveformWidget->setTrack(track);
     }
 }
 
-void WWaveformViewer::slotLoadingTrack(TrackPointer pNewTrack, TrackPointer pOldTrack) {
-    Q_UNUSED(pNewTrack);
-    Q_UNUSED(pOldTrack);
-    if (m_waveformWidget) {
-        m_waveformWidget->setTrack(TrackPointer());
+#ifdef __STEM__
+void WWaveformViewer::slotSelectStem(mixxx::StemChannelSelection stemMask) {
+    if (m_pWaveformWidget) {
+        m_pWaveformWidget->selectStem(stemMask);
+        update();
+    }
+}
+#endif
+
+void WWaveformViewer::slotTrackUnloaded(TrackPointer pOldTrack) {
+    slotLoadingTrack(pOldTrack, TrackPointer());
+}
+
+void WWaveformViewer::slotLoadingTrack(TrackPointer, TrackPointer) {
+    if (m_pWaveformWidget) {
+        m_pWaveformWidget->setTrack(TrackPointer());
     }
 }
 
@@ -222,8 +252,8 @@ void WWaveformViewer::onZoomChange(double zoom) {
 
 void WWaveformViewer::setZoom(double zoom) {
     //qDebug() << "WaveformWidgetRenderer::setZoom" << zoom;
-    if (m_waveformWidget) {
-        m_waveformWidget->setZoom(zoom);
+    if (m_pWaveformWidget) {
+        m_pWaveformWidget->setZoom(zoom);
     }
 
     // If multiple waveform widgets for the same group are created then it's
@@ -239,38 +269,71 @@ void WWaveformViewer::setZoom(double zoom) {
 }
 
 void WWaveformViewer::setDisplayBeatGridAlpha(int alpha) {
-    m_waveformWidget->setDisplayBeatGridAlpha(alpha);
+    if (m_pWaveformWidget) {
+        m_pWaveformWidget->setDisplayBeatGridAlpha(alpha);
+    }
 }
 
 void WWaveformViewer::setPlayMarkerPosition(double position) {
-    if (m_waveformWidget) {
-        m_waveformWidget->setPlayMarkerPosition(position);
+    if (m_pWaveformWidget) {
+        m_pWaveformWidget->setPlayMarkerPosition(position);
     }
 }
 
-void WWaveformViewer::setWaveformWidget(WaveformWidgetAbstract* waveformWidget) {
-    if (m_waveformWidget) {
-        QWidget* pWidget = m_waveformWidget->getWidget();
-        disconnect(pWidget, &QWidget::destroyed, this, &WWaveformViewer::slotWidgetDead);
+void WWaveformViewer::setWaveformWidget(WaveformWidgetAbstract* pWaveformWidget) {
+    if (m_pWaveformWidget) {
+        QWidget* pWidget = m_pWaveformWidget->getWidget();
+        if (pWidget) {
+            disconnect(pWidget);
+        }
     }
-    m_waveformWidget = waveformWidget;
-    if (m_waveformWidget) {
-        QWidget* pWidget = m_waveformWidget->getWidget();
-        connect(pWidget, &QWidget::destroyed, this, &WWaveformViewer::slotWidgetDead);
-        m_waveformWidget->getWidget()->setMouseTracking(true);
+    m_pWaveformWidget = pWaveformWidget;
+    if (m_pWaveformWidget) {
+        QWidget* pWidget = m_pWaveformWidget->getWidget();
+        VERIFY_OR_DEBUG_ASSERT(pWidget) {
+            return;
+        }
+        connect(pWidget,
+                &QWidget::destroyed,
+                this,
+                [this]() {
+                    // The pointer must be considered as dangling!
+                    m_pWaveformWidget = nullptr;
+                });
+        pWidget->setMouseTracking(true);
+#ifdef MIXXX_USE_QOPENGL
+        if (m_pWaveformWidget->getGLWidget()) {
+            // The OpenGLWindow used to display the waveform widget interferes with the
+            // normal Qt tooltip mechanism and uses it's own mechanism. We set the tooltip
+            // of the waveform widget to the tooltip of its parent WWaveformViewer so the
+            // OpenGLWindow will display it.
+            m_pWaveformWidget->getGLWidget()->setToolTip(toolTip());
+
+            // Tell the WGLWidget that this is its drag&drop target
+            m_pWaveformWidget->getGLWidget()->setTrackDropTarget(this);
+        }
+#endif
+        // Make connection to show "Passthrough" label on the waveform, except for
+        // "Empty" waveform type
+        if (m_pWaveformWidget->getType() == WaveformWidgetType::Empty) {
+            return;
+        }
+        connect(this,
+                &WWaveformViewer::passthroughChanged,
+                this,
+                [this](double value) {
+                    m_pWaveformWidget->setPassThroughEnabled(value > 0);
+                });
+        // Make sure the label is shown after the waveform type was changed
+        emit passthroughChanged(m_pPassthroughEnabled->toBool());
     }
 }
 
 CuePointer WWaveformViewer::getCuePointerFromCueMark(WaveformMarkPointer pMark) const {
-    if (pMark && pMark->getHotCue() != Cue::kNoHotCue) {
-        const QList<CuePointer> cueList = m_waveformWidget->getTrackInfo()->getCuePoints();
-        for (const auto& pCue : cueList) {
-            if (pCue->getHotCue() == pMark->getHotCue()) {
-                return pCue;
-            }
-        }
+    if (m_pWaveformWidget && pMark) {
+        return m_pWaveformWidget->getCuePointerFromIndex(pMark->getHotCue());
     }
-    return CuePointer();
+    return {};
 }
 
 void WWaveformViewer::highlightMark(WaveformMarkPointer pMark) {
@@ -280,8 +343,11 @@ void WWaveformViewer::highlightMark(WaveformMarkPointer pMark) {
 }
 
 void WWaveformViewer::unhighlightMark(WaveformMarkPointer pMark) {
-    QColor originalColor = mixxx::RgbColor::toQColor(getCuePointerFromCueMark(pMark)->getColor());
-    pMark->setBaseColor(originalColor, m_dimBrightThreshold);
+    auto pCue = getCuePointerFromCueMark(pMark);
+    if (pCue) {
+        QColor originalColor = mixxx::RgbColor::toQColor(pCue->getColor());
+        pMark->setBaseColor(originalColor, m_dimBrightThreshold);
+    }
 }
 
 bool WWaveformViewer::isPlaying() const {

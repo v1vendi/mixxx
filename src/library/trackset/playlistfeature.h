@@ -1,19 +1,17 @@
 #pragma once
 
-#include <QIcon>
 #include <QModelIndex>
 #include <QObject>
-#include <QPoint>
-#include <QPointer>
 #include <QUrl>
 #include <QVariant>
+#include <gsl/pointers>
 
 #include "library/trackset/baseplaylistfeature.h"
 #include "preferences/usersettings.h"
+#include "util/parented_ptr.h"
 
-class TrackCollection;
 class TreeItem;
-class WLibrarySidebar;
+class QPoint;
 
 class PlaylistFeature : public BasePlaylistFeature {
     Q_OBJECT
@@ -25,12 +23,11 @@ class PlaylistFeature : public BasePlaylistFeature {
     ~PlaylistFeature() override = default;
 
     QVariant title() override;
-    QIcon getIcon() override;
 
     bool dropAcceptChild(const QModelIndex& index,
             const QList<QUrl>& urls,
             QObject* pSource) override;
-    bool dragMoveAcceptChild(const QModelIndex& index, const QUrl& url) override;
+    bool dragMoveAcceptChild(const QModelIndex& index, const QList<QUrl>& urls) override;
 
   public slots:
     void onRightClick(const QPoint& globalPos) override;
@@ -38,16 +35,23 @@ class PlaylistFeature : public BasePlaylistFeature {
 
   private slots:
     void slotPlaylistTableChanged(int playlistId) override;
-    void slotPlaylistContentChanged(QSet<int> playlistIds) override;
+    void slotPlaylistContentOrLockChanged(const QSet<int>& playlistIds) override;
     void slotPlaylistTableRenamed(int playlistId, const QString& newName) override;
+    void slotShufflePlaylist();
+    void slotOrderTracksByCurrentPosition();
+    void slotUnlockAllPlaylists();
+    void slotDeleteAllUnlockedPlaylists();
 
   protected:
-    QString fetchPlaylistLabel(int playlistId) override;
-    void decorateChild(TreeItem* pChild, int playlistId) override;
+    void decorateChild(gsl::strict_not_null<TreeItem*> pChild, int playlistId) override;
     QList<IdAndLabel> createPlaylistLabels();
     QModelIndex constructChildModel(int selectedId);
 
   private:
     QString getRootViewHtml() const override;
-    const QIcon m_icon;
+
+    parented_ptr<QAction> m_pShufflePlaylistAction;
+    parented_ptr<QAction> m_pOrderByCurrentPosAction;
+    parented_ptr<QAction> m_pUnlockPlaylistsAction;
+    parented_ptr<QAction> m_pDeleteAllUnlockedPlaylistsAction;
 };

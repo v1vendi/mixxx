@@ -1,8 +1,9 @@
 #pragma once
 
-#include "encoder/encoderrecordingsettings.h"
-#include "encoder/encoder.h"
 #include <QList>
+
+#include "encoder/encoderrecordingsettings.h"
+#include "preferences/usersettings.h"
 
 /// Storage of settings for WAVE/AIFF encoder
 class EncoderWaveSettings : public EncoderRecordingSettings {
@@ -29,4 +30,10 @@ class EncoderWaveSettings : public EncoderRecordingSettings {
     QList<OptionsGroup> m_radioList;
     UserSettingsPointer m_pConfig;
     QString m_format;
+
+  protected:
+    // Provide config to base class
+    UserSettingsPointer getConfig() const override {
+        return m_pConfig;
+    }
 };

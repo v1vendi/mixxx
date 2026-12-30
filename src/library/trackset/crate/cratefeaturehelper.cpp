@@ -4,6 +4,8 @@
 #include <QLineEdit>
 
 #include "library/trackcollection.h"
+#include "library/trackset/crate/crate.h"
+#include "library/trackset/crate/cratesummary.h"
 #include "moc_cratefeaturehelper.cpp"
 
 CrateFeatureHelper::CrateFeatureHelper(
@@ -22,7 +24,7 @@ QString CrateFeatureHelper::proposeNameForNewCrate(
         if (suffixCounter++ > 0) {
             // Append suffix " 2", " 3", ...
             proposedName = QStringLiteral("%1 %2")
-                                   .arg(initialName, suffixCounter);
+                                   .arg(initialName, QString::number(suffixCounter));
         } else {
             proposedName = initialName;
         }

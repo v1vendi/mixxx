@@ -1,12 +1,19 @@
 #include "widget/wsearchrelatedtracksmenu.h"
 
+#include <QCheckBox>
+#include <QMouseEvent>
+#include <QPalette>
 #include <QScreen>
+#include <QStyleOptionButton>
+#include <QStylePainter>
+#include <QWidgetAction>
 
+#include "library/searchquery.h"
 #include "moc_wsearchrelatedtracksmenu.cpp"
 #include "track/track.h"
 #include "util/math.h"
+#include "util/parented_ptr.h"
 #include "util/qt.h"
-#include "util/widgethelper.h"
 
 namespace {
 
@@ -14,17 +21,7 @@ namespace {
 // a viable upper bound for the context menu.
 constexpr double kMaxMenuToAvailableScreenWidthRatio = 0.2;
 
-constexpr double kRelativeBpmRange = 0.06; // +/-6 %
-
-const QString kActionTextPrefixSuffixSeparator = QStringLiteral(" | ");
-
-inline int bpmLowerBound(double bpm) {
-    return static_cast<int>(std::floor((1 - kRelativeBpmRange) * bpm));
-}
-
-inline int bpmUpperBound(double bpm) {
-    return static_cast<int>(std::ceil((1 + kRelativeBpmRange) * bpm));
-}
+const QString kActionTextPrefixSuffixSeparator = QStringLiteral(": ");
 
 inline QString quoteSearchQueryText(const QString& text) {
     return QChar('"') + text + QChar('"');
@@ -58,8 +55,8 @@ QString extractCalendarYearNumberFromReleaseDate(
 } // namespace
 
 WSearchRelatedTracksMenu::WSearchRelatedTracksMenu(
-        QWidget* parent)
-        : QMenu(tr("Search related Tracks"), parent) {
+        QWidget* pParent)
+        : QMenu(tr("Search related Tracks"), pParent) {
 }
 
 void WSearchRelatedTracksMenu::addTriggerSearchAction(
@@ -78,12 +75,32 @@ void WSearchRelatedTracksMenu::addTriggerSearchAction(
             elideActionText(
                     actionTextPrefix,
                     elidableTextSuffix);
-    addAction(
+
+    auto pCheckBox = make_parented<WSearchRelatedCheckBox>(
             mixxx::escapeTextPropertyWithoutShortcuts(elidedActionText),
+            this);
+    pCheckBox->setProperty("query", searchQuery);
+    connect(pCheckBox.get(),
+            &QCheckBox::toggled,
+            this,
+            &WSearchRelatedTracksMenu::updateSearchButton);
+    // Use the event filter to capture clicks on the checkbox label
+    pCheckBox.get()->installEventFilter(this);
+
+    auto pAction = make_parented<QWidgetAction>(this);
+    pAction->setDefaultWidget(pCheckBox.get());
+    // While the checkbox is selected (via keyboard, not hovered by pointer)
+    // pressing Space will toggle it whereas pressing Return triggers the action.
+    connect(pAction.get(),
+            &QAction::triggered,
             this,
             [this, searchQuery]() {
+                // TODO Call combineQueriesTriggerSearch() so we can check multiple
+                // actions and press return on the last selected action without
+                // having to go to the Search button?
                 emit triggerSearch(searchQuery);
             });
+    addAction(pAction.get());
 }
 
 QString WSearchRelatedTracksMenu::elideActionText(
@@ -92,8 +109,7 @@ QString WSearchRelatedTracksMenu::elideActionText(
     if (elidableTextSuffix.isEmpty()) {
         return actionTextPrefix;
     }
-    const auto* const pScreen =
-            mixxx::widgethelper::getScreen(*this);
+    const auto* const pScreen = screen();
     VERIFY_OR_DEBUG_ASSERT(pScreen) {
         // This should never fail
         return actionTextPrefix;
@@ -114,7 +130,8 @@ QString WSearchRelatedTracksMenu::elideActionText(
                     // TODO: Customize the suffix elision?
                     Qt::ElideMiddle,
                     maxWidthInPixels - prefixWidthInPixels);
-    return actionTextPrefixWithSeparator + elidedTextSuffix;
+    // Add some margin between the label and the separator bar (see paintEvent())
+    return QStringLiteral("  ") + actionTextPrefixWithSeparator + elidedTextSuffix;
 }
 
 void WSearchRelatedTracksMenu::addActionsForTrack(
@@ -141,18 +158,23 @@ void WSearchRelatedTracksMenu::addActionsForTrack(
     {
         const auto bpm = track.getBpm();
         if (bpm > 0) {
-            const auto minBpmNumber = QString::number(bpmLowerBound(bpm));
-            const auto maxBpmNumber = QString::number(bpmUpperBound(bpm));
+            QString bpmStr = QString::number(bpm);
+            // BpmFilterNode has the user value for the fuzzy range, set in DlgPrefLibrary
+            BpmFilterNode bpmNode(bpmStr, true /* fuzzy search */);
+            double bpmLowerBound = 0.0;
+            double bpmUpperBound = 0.0;
+            std::tie(bpmLowerBound, bpmUpperBound) = bpmNode.getBpmRange();
             const QString searchQuery =
-                    QStringLiteral("bpm:>=") +
-                    minBpmNumber +
-                    QStringLiteral(" bpm:<=") +
-                    maxBpmNumber;
-            addTriggerSearchAction(
-                    &addSeparatorBeforeNextAction,
+                    QStringLiteral("bpm:") +
+                    QString::number(bpmLowerBound) +
+                    QStringLiteral("-") +
+                    QString::number(bpmUpperBound);
+            addTriggerSearchAction(&addSeparatorBeforeNextAction,
                     searchQuery,
                     tr("BPM"),
-                    tr("between %1 and %2").arg(minBpmNumber, maxBpmNumber));
+                    tr("%1 - %2")
+                            .arg(QString::number(bpmLowerBound),
+                                    QString::number(bpmUpperBound)));
         }
     }
 
@@ -181,7 +203,7 @@ void WSearchRelatedTracksMenu::addActionsForTrack(
             // Search tracks with similar artist(s)
             {
                 const auto actionTextPrefix = tr("Artist");
-                const auto searchQueryPrefix = QStringLiteral("artist:");
+                const auto searchQueryPrefix = QStringLiteral("a:");
                 {
                     const QString searchQuery =
                             searchQueryPrefix +
@@ -205,7 +227,7 @@ void WSearchRelatedTracksMenu::addActionsForTrack(
             }
             {
                 const auto actionTextPrefix = tr("Album Artist");
-                const auto searchQueryPrefix = QStringLiteral("album_artist:");
+                const auto searchQueryPrefix = QStringLiteral("aa:");
                 {
                     const QString searchQuery =
                             searchQueryPrefix +
@@ -233,7 +255,7 @@ void WSearchRelatedTracksMenu::addActionsForTrack(
         const auto composer = track.getComposer();
         if (!composer.isEmpty()) {
             const QString searchQuery =
-                    QStringLiteral("composer:") +
+                    QStringLiteral("cp:") +
                     quoteSearchQueryText(composer);
             addTriggerSearchAction(
                     &addSeparatorBeforeNextAction,
@@ -249,7 +271,7 @@ void WSearchRelatedTracksMenu::addActionsForTrack(
         const auto title = track.getTitle();
         if (!title.isEmpty()) {
             const QString searchQuery =
-                    QStringLiteral("title:") +
+                    QStringLiteral("t:") +
                     quoteSearchQueryText(title);
             addTriggerSearchAction(
                     &addSeparatorBeforeNextAction,
@@ -262,7 +284,7 @@ void WSearchRelatedTracksMenu::addActionsForTrack(
         const auto album = track.getAlbum();
         if (!album.isEmpty()) {
             const QString searchQuery =
-                    QStringLiteral("album:") +
+                    QStringLiteral("al:") +
                     quoteSearchQueryText(album);
             addTriggerSearchAction(
                     &addSeparatorBeforeNextAction,
@@ -275,7 +297,7 @@ void WSearchRelatedTracksMenu::addActionsForTrack(
         const auto grouping = track.getGrouping();
         if (!grouping.isEmpty()) {
             const QString searchQuery =
-                    QStringLiteral("grouping:") +
+                    QStringLiteral("gr:") +
                     quoteSearchQueryText(grouping);
             addTriggerSearchAction(
                     &addSeparatorBeforeNextAction,
@@ -292,7 +314,7 @@ void WSearchRelatedTracksMenu::addActionsForTrack(
                 extractCalendarYearNumberFromReleaseDate(track.getYear());
         if (!releaseYearNumber.isEmpty()) {
             const QString searchQuery =
-                    QStringLiteral("year:") +
+                    QStringLiteral("y:") +
                     releaseYearNumber;
             addTriggerSearchAction(
                     &addSeparatorBeforeNextAction,
@@ -305,7 +327,7 @@ void WSearchRelatedTracksMenu::addActionsForTrack(
         const auto genre = track.getGenre();
         if (!genre.isEmpty()) {
             const QString searchQuery =
-                    QStringLiteral("genre:") +
+                    QStringLiteral("g:") +
                     quoteSearchQueryText(genre);
             addTriggerSearchAction(
                     &addSeparatorBeforeNextAction,
@@ -317,20 +339,145 @@ void WSearchRelatedTracksMenu::addActionsForTrack(
     {
         const auto locationPath = track.getFileInfo().locationPath();
         if (!locationPath.isEmpty()) {
-            // Search folder and all subfolders, i.e. for "path/to/folder"
-            // also find files in "path/to/folder/subfolder" but not in
-            // "path/to/folder copy".
+            // Search directory and all sub-directories, i.e. for "path/to/dir"
+            // also find files in "path/to/dir/subdir" but not in "path/to/dir copy".
             DEBUG_ASSERT(!locationPath.endsWith(QChar('/')));
             const QString locationPathWithTerminator =
                     locationPath + QChar('/');
             const QString searchQuery =
-                    QStringLiteral("location:") +
+                    QStringLiteral("lo:") +
                     quoteSearchQueryText(locationPathWithTerminator);
             addTriggerSearchAction(
                     &addSeparatorBeforeNextAction,
                     searchQuery,
-                    tr("Folder"),
+                    tr("Directory"),
                     locationPathWithTerminator);
         }
     }
+
+    addSeparator();
+
+    // Make the Search button a checkbox to simplify setting an icon via qss.
+    // This is not possible with a QAction, and tedious with a QPushButton.
+    // Use a custom QCheckBox with fixed hover behavior.
+    auto pCheckBox = make_parented<WMenuCheckBox>(tr("&Search selected"), this);
+    pCheckBox->setObjectName("SearchSelectedAction");
+    m_pSearchAction = make_parented<QWidgetAction>(this);
+    m_pSearchAction->setDefaultWidget(pCheckBox.get());
+    addAction(m_pSearchAction.get());
+    m_pSearchAction->setDisabled(true);
+
+    // This is for Enter/Return key
+    connect(m_pSearchAction.get(),
+            &QAction::triggered,
+            this,
+            &WSearchRelatedTracksMenu::combineQueriesTriggerSearch);
+    // This is for click and Space key
+    connect(pCheckBox.get(),
+            &QCheckBox::toggled,
+            this,
+            &WSearchRelatedTracksMenu::combineQueriesTriggerSearch);
+}
+
+bool WSearchRelatedTracksMenu::eventFilter(QObject* pObj, QEvent* e) {
+    if (e->type() == QEvent::MouseButtonRelease) {
+        // Note: QCheckBox/QAbstractButton and QMenu act on release, not on click.
+        // Since we want tp provide a toggle function that allows to check multiple
+        // criteria (ie. don't auto-close the menu on first click) we need to
+        // figure the intended click target.
+        // Simply checking whether the click is inside the indicator's rectangle
+        // is not sufficient: the indicator's width & height is only about 60%
+        // of the item's total height, so there's top/left/bottom margin that
+        // would activate the action.
+        // Let's simply check if the click's x position is in the label region.
+        // If it is, trigger search ignoring other checked boxes. Else toggle it.
+        QCheckBox* pBox = qobject_cast<QCheckBox*>(pObj);
+        if (pBox) {
+            auto* pStyle = pBox->style();
+            QStyleOptionButton option;
+            option.initFrom(pBox);
+            const QRect labelRect = pStyle->subElementRect(QStyle::SE_CheckBoxContents,
+                    &option,
+                    pBox);
+            QMouseEvent* pMe = static_cast<QMouseEvent*>(e);
+            if (pMe->pos().x() > labelRect.left()) {
+                // Label region was clicked, trigger the search.
+                const QString query = pBox->property("query").toString();
+                emit triggerSearch(query);
+                // Note that this click will not emit QAction::triggered like
+                // when pressing Return on a selected action, hence we need to
+                // make sure WTrackMenu closes when receiving triggerSearch().
+            } else {
+                pBox->toggle();
+            }
+            return true;
+        }
+    }
+    return QObject::eventFilter(pObj, e);
+}
+
+void WSearchRelatedTracksMenu::updateSearchButton() {
+    // Enable the Search button if at least one checkbox is ticked
+    VERIFY_OR_DEBUG_ASSERT(m_pSearchAction) {
+        return;
+    }
+    m_pSearchAction->setDisabled(true);
+    for (const auto* pChild : std::as_const(children())) {
+        const auto* pBox = qobject_cast<const QCheckBox*>(pChild);
+        if (pBox && pBox->isChecked()) {
+            m_pSearchAction->setEnabled(true);
+            return;
+        }
+    }
+}
+
+void WSearchRelatedTracksMenu::combineQueriesTriggerSearch() {
+    // collect queries of all checked checkboxes
+    QStringList queries;
+    for (const auto* pChild : std::as_const(children())) {
+        if (pChild == m_pSearchAction) {
+            continue;
+        }
+        const auto* pBox = qobject_cast<const QCheckBox*>(pChild);
+        if (pBox && pBox->isChecked()) {
+            QString query = pBox->property("query").toString();
+            if (!query.isEmpty()) {
+                queries.append(query);
+            }
+        }
+    }
+    if (queries.isEmpty()) {
+        return;
+    } else {
+        QString queryCombo = queries.join(QChar(' '));
+        emit triggerSearch(queryCombo);
+    }
+}
+
+void WSearchRelatedCheckBox::paintEvent(QPaintEvent*) {
+    // start original QCheckBox implementation
+    QStylePainter painter(this);
+    QStyleOptionButton opt;
+    initStyleOption(&opt);
+    painter.drawControl(QStyle::CE_CheckBox, opt);
+    // end
+
+    // Draw a vertical bar over the entire height at the left edge of the label
+    const QStyle* pStyle = style();
+    const QRect labelRect = pStyle->subElementRect(QStyle::SE_CheckBoxContents,
+            &opt,
+            this);
+    const QRect frameRect = opt.rect;
+    const QPoint top(labelRect.left(), frameRect.top());
+    const QPoint bottom(labelRect.left(), frameRect.bottom());
+    // We draw with the separator color from qss or, if that's not set,
+    // with the palette's inactive text color.
+    const QPen linePen(
+            m_separatorColor.isValid() ? m_separatorColor
+                                       : opt.palette.color(QPalette::Disabled, QPalette::Text),
+            1,
+            Qt::SolidLine,
+            Qt::SquareCap);
+    painter.setPen(linePen);
+    painter.drawLine(top, bottom);
 }

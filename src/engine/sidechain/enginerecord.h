@@ -4,13 +4,14 @@
 #include <QFile>
 
 #include "audio/types.h"
+#include "control/pollingcontrolproxy.h"
 #include "encoder/encoder.h"
 #include "encoder/encodercallback.h"
+#include "encoder/encodersettings.h"
 #include "engine/sidechain/sidechainworker.h"
 #include "preferences/usersettings.h"
 #include "track/track_decl.h"
 
-class ConfigKey;
 class ControlProxy;
 
 class EngineRecord : public QObject, public EncoderCallback, public SideChainWorker {
@@ -19,7 +20,7 @@ class EngineRecord : public QObject, public EncoderCallback, public SideChainWor
     EngineRecord(UserSettingsPointer pConfig);
     ~EngineRecord() override;
 
-    void process(const CSAMPLE* pBuffer, const int iBufferSize) override;
+    void process(const CSAMPLE* pBuffer, const std::size_t bufferSize) override;
     void shutdown() override {}
 
     // writes compressed audio to file
@@ -72,8 +73,8 @@ class EngineRecord : public QObject, public EncoderCallback, public SideChainWor
     QFile m_cueFile;
     QDataStream m_dataStream;
 
+    PollingControlProxy m_sampleRateControl;
     ControlProxy* m_pRecReady;
-    ControlProxy* m_pSamplerate;
     quint64 m_frames;
     mixxx::audio::SampleRate m_sampleRate;
     quint64 m_recordedDuration;
@@ -85,4 +86,6 @@ class EngineRecord : public QObject, public EncoderCallback, public SideChainWor
     QString m_cueFileName;
     quint64 m_cueTrack;
     bool m_bCueIsEnabled;
+    bool m_bTracklistAsCommentEnabled;
+    bool m_bCueUsesFileAnnotation;
 };

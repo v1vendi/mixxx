@@ -2,8 +2,8 @@
 
 #include <QItemDelegate>
 #include <QList>
+#include <QUrl>
 #include <QVector>
-#include <QtSql>
 
 #include "library/coverart.h"
 #include "library/dao/settingsdao.h"
@@ -14,17 +14,20 @@
 /// which display track lists.
 class TrackModel {
   public:
-    static const int kHeaderWidthRole = Qt::UserRole + 0;
-    static const int kHeaderNameRole = Qt::UserRole + 1;
+    static constexpr int kHeaderWidthRole = Qt::UserRole + 0;
+    static constexpr int kHeaderNameRole = Qt::UserRole + 1;
     // This role is used for data export like in CSV files
     static constexpr int kDataExportRole = Qt::UserRole + 2;
+    // This role provides the tuning frequency in Hz
+    static constexpr int kTuningFrequencyRole = Qt::UserRole + 3;
 
     TrackModel(const QSqlDatabase& db,
             const char* settingsNamespace)
             : m_db(db),
               m_settingsNamespace(settingsNamespace),
               m_iDefaultSortColumn(-1),
-              m_eDefaultSortOrder(Qt::AscendingOrder) {
+              m_eDefaultSortOrder(Qt::AscendingOrder),
+              m_confirmHideRemoveTracks(true) {
     }
     virtual ~TrackModel() {}
 
@@ -48,6 +51,10 @@ class TrackModel {
         Purge = 1u << 13u,
         RemovePlaylist = 1u << 14u,
         RemoveCrate = 1u << 15u,
+        RemoveFromDisk = 1u << 16u,
+        Analyze = 1u << 17u,
+        Properties = 1u << 18u,
+        Sorting = 1u << 19u,
     };
     Q_DECLARE_FLAGS(Capabilities, Capability)
 
@@ -88,6 +95,8 @@ class TrackModel {
         SampleRate = 29,
         Color = 30,
         LastPlayedAt = 31,
+        PlaylistDateTimeAdded = 32,
+        TuningFrequency = 33,
 
         // IdMax terminates the list of columns, it must be always after the last item
         IdMax,
@@ -100,6 +109,15 @@ class TrackModel {
     // or TrackRef in this result set.
     virtual TrackPointer getTrack(const QModelIndex& index) const = 0;
     virtual TrackPointer getTrackByRef(const TrackRef& trackRef) const = 0;
+
+    /// Get the URL of the track at the given QModelIndex.
+    ///
+    /// This function should be used in favor of getTrackId() to allow
+    /// decoupling the TrackModel from the internal database. It should
+    /// also be preferred over getTrackLocation() which implicitly
+    /// assumes that tracks are always stored on the local file system.
+    /// Using URLs for identifying tracks is more versatile.
+    virtual QUrl getTrackUrl(const QModelIndex& index) const = 0;
 
     // Gets the on-disk location of the track at the given location
     // with Qt separator "/".
@@ -114,45 +132,55 @@ class TrackModel {
     // Gets the rows of the track in the current result set. Returns an
     // empty list if the track ID is not present in the result set.
     virtual const QVector<int> getTrackRows(TrackId trackId) const = 0;
+    virtual int getTrackRowByPosition([[maybe_unused]] int position) const {
+        return -1;
+    }
 
-    bool isTrackModel() { return true;}
-    virtual void search(const QString& searchText, const QString& extraFilter=QString()) = 0;
+    virtual const QList<int> getSelectedPositions(
+            [[maybe_unused]] const QModelIndexList& indices) const {
+        return {};
+    }
+
+    virtual void search(const QString& searchText) = 0;
     virtual const QString currentSearch() const = 0;
     virtual bool isColumnInternal(int column) = 0;
     // if no header state exists, we may hide some columns so that the user can
     // reactivate them
     virtual bool isColumnHiddenByDefault(int column) = 0;
-    virtual const QList<int>& showableColumns() const { return m_emptyColumns; }
     virtual const QList<int>& searchColumns() const { return m_emptyColumns; }
 
-    virtual void removeTracks(const QModelIndexList& indices) {
-        Q_UNUSED(indices);
+    virtual void removeTracks([[maybe_unused]] const QModelIndexList& indices) {
     }
-    virtual void hideTracks(const QModelIndexList& indices) {
-        Q_UNUSED(indices);
+    virtual void cutTracks([[maybe_unused]] const QModelIndexList& indices) {
     }
-    virtual void unhideTracks(const QModelIndexList& indices) {
-        Q_UNUSED(indices);
+    virtual void copyTracks([[maybe_unused]] const QModelIndexList& indices) const {
     }
-    virtual void purgeTracks(const QModelIndexList& indices) {
-        Q_UNUSED(indices);
+    virtual QList<int> pasteTracks([[maybe_unused]] const QModelIndex& index) {
+        return QList<int>();
     }
-    virtual int addTracks(const QModelIndex& index, const QList<QString>& locations) {
-        Q_UNUSED(index);
-        Q_UNUSED(locations);
+    virtual void hideTracks([[maybe_unused]] const QModelIndexList& indices) {
+    }
+    virtual void unhideTracks([[maybe_unused]] const QModelIndexList& indices) {
+    }
+    virtual void purgeTracks([[maybe_unused]] const QModelIndexList& indices) {
+    }
+    virtual int addTracks([[maybe_unused]] const QModelIndex& index,
+            [[maybe_unused]] const QList<QString>& locations) {
         return 0;
     }
-    virtual void moveTrack(const QModelIndex& sourceIndex,
-                           const QModelIndex& destIndex) {
-        Q_UNUSED(sourceIndex);
-        Q_UNUSED(destIndex);
+    virtual int addTracksWithTrackIds([[maybe_unused]] const QModelIndex& index,
+            [[maybe_unused]] const QList<TrackId>& tracks,
+            [[maybe_unused]] int* pOutInsertionPos) {
+        return 0;
+    }
+    virtual void moveTrack([[maybe_unused]] const QModelIndex& sourceIndex,
+            [[maybe_unused]] const QModelIndex& destIndex) {
     }
     virtual bool isLocked() {
         return false;
     }
-    virtual QAbstractItemDelegate* delegateForColumn(const int i, QObject* pParent) {
-        Q_UNUSED(i);
-        Q_UNUSED(pParent);
+    virtual QAbstractItemDelegate* delegateForColumn(
+            [[maybe_unused]] const int i, [[maybe_unused]] QObject* pParent) {
         return NULL;
     }
     virtual Capabilities getCapabilities() const {
@@ -186,8 +214,7 @@ class TrackModel {
         m_eDefaultSortOrder = sortOrder;
     }
 
-    virtual bool isColumnSortable(int column) const {
-        Q_UNUSED(column);
+    virtual bool isColumnSortable([[maybe_unused]] int column) const {
         return true;
     }
 
@@ -195,13 +222,39 @@ class TrackModel {
 
     virtual int columnIndexFromSortColumnId(TrackModel::SortColumnId sortColumn) const = 0;
 
-    virtual int fieldIndex(const QString& fieldName) const {
-        Q_UNUSED(fieldName);
+    virtual int fieldIndex([[maybe_unused]] const QString& fieldName) const {
         return -1;
     }
 
     virtual void select() {
     }
+
+    virtual void removeTrackRows(const QSet<TrackId>&) {};
+
+    /// This is an interface to stop any potentially running
+    /// model population when switching models in WTrackTableView.
+    /// Only implemented in ProxyTrackModel.
+    virtual void maybeStopModelPopulation() {};
+
+    /// @brief modelKey returns a unique identifier for the model
+    /// @param noSearch don't include the current search in the key
+    virtual QString modelKey(bool noSearch) const = 0;
+
+    virtual bool getRequireConfirmationToHideRemoveTracks() {
+        return m_confirmHideRemoveTracks;
+    }
+    virtual void setRequireConfirmationToHideRemoveTracks(bool require) {
+        m_confirmHideRemoveTracks = require;
+    }
+
+    virtual bool updateTrackGenre(
+            Track* pTrack,
+            const QString& genre) const = 0;
+#if defined(__EXTRA_METADATA__)
+    virtual bool updateTrackMood(
+            Track* pTrack,
+            const QString& mood) const = 0;
+#endif // __EXTRA_METADATA__
 
   private:
     QSqlDatabase m_db;
@@ -209,5 +262,6 @@ class TrackModel {
     QList<int> m_emptyColumns;
     int m_iDefaultSortColumn;
     Qt::SortOrder m_eDefaultSortOrder;
+    bool m_confirmHideRemoveTracks;
 };
 Q_DECLARE_OPERATORS_FOR_FLAGS(TrackModel::Capabilities)

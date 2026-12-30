@@ -1,7 +1,11 @@
 #include "widget/weffectpushbutton.h"
 
-#include <QtDebug>
+#include <QActionGroup>
+#include <QMenu>
+#include <QMouseEvent>
 
+#include "effects/effectparameterslotbase.h"
+#include "effects/presets/effectchainpreset.h"
 #include "moc_weffectpushbutton.cpp"
 #include "widget/effectwidgetutils.h"
 
@@ -9,84 +13,89 @@ WEffectPushButton::WEffectPushButton(QWidget* pParent, EffectsManager* pEffectsM
         : WPushButton(pParent),
           m_pEffectsManager(pEffectsManager),
           m_pButtonMenu(nullptr) {
+    setFocusPolicy(Qt::NoFocus);
 }
 
 void WEffectPushButton::setup(const QDomNode& node, const SkinContext& context) {
     // Setup parent class.
     WPushButton::setup(node, context);
 
-    m_pButtonMenu = new QMenu(this);
-    connect(m_pButtonMenu, &QMenu::triggered, this, &WEffectPushButton::slotActionChosen);
-    setFocusPolicy(Qt::NoFocus);
-}
-
-void WEffectPushButton::setupEffectParameterSlot(const ConfigKey& configKey) {
-    EffectButtonParameterSlotPointer pParameterSlot =
-            m_pEffectsManager->getEffectButtonParameterSlot(configKey);
-    if (!pParameterSlot) {
-        qWarning() << "EffectPushButton" << configKey <<
-                "is not an effect button parameter.";
-        return;
+    auto pChainSlot = EffectWidgetUtils::getEffectChainFromNode(
+            node, context, m_pEffectsManager);
+    auto pEffectSlot = EffectWidgetUtils::getEffectSlotFromNode(node, context, pChainSlot);
+    m_pEffectParameterSlot = EffectWidgetUtils::getButtonParameterSlotFromNode(
+            node, context, pEffectSlot);
+    if (!m_pEffectParameterSlot) {
+        SKIN_WARNING(node, context, QStringLiteral("Could not find effect parameter slot"));
+        DEBUG_ASSERT(false);
     }
-    setEffectParameterSlot(pParameterSlot);
-}
+    connect(m_pEffectParameterSlot.data(),
+            &EffectParameterSlotBase::updated,
+            this,
+            &WEffectPushButton::parameterUpdated);
 
-void WEffectPushButton::setEffectParameterSlot(
-        EffectButtonParameterSlotPointer pParameterSlot) {
-    m_pEffectParameterSlot = pParameterSlot;
-    if (m_pEffectParameterSlot) {
-        connect(m_pEffectParameterSlot.data(),
-                &EffectParameterSlot::updated,
-                this,
-                &WEffectPushButton::parameterUpdated);
-    }
     parameterUpdated();
 }
 
-
 void WEffectPushButton::onConnectedControlChanged(double dParameter, double dValue) {
-    const QList<QAction*> actions = m_pButtonMenu->actions();
-    for (const auto& action : actions) {
-        if (action->data().toDouble() == dValue) {
-            action->setChecked(true);
-            break;
-        }
-    }
+    setCheckedActionByValue(dValue);
     WPushButton::onConnectedControlChanged(dParameter, dValue);
 }
 
 void WEffectPushButton::mousePressEvent(QMouseEvent* e) {
-    const bool rightClick = e->button() == Qt::RightButton;
-    if (rightClick && m_pButtonMenu->actions().size()) {
-        m_pButtonMenu->exec(e->globalPos());
-        return;
+    if (e->button() == Qt::RightButton) {
+        // Get or create and connect the menu
+        QMenu* pMenu = getMenu();
+        // Populate the menu if it hasn't been populated yet
+        if (pMenu->actions().isEmpty()) {
+            parameterUpdated();
+        }
+        if (!pMenu->actions().isEmpty()) {
+            pMenu->exec(e->globalPosition().toPoint());
+            return;
+        }
     }
 
     // Pass all other press events to the base class.
     WPushButton::mousePressEvent(e);
 
-    // The push handler may have set the left value. Check the corresponding
-    // QAction.
-    const double leftValue = getControlParameterLeft();
-    const QList<QAction*> actions = m_pButtonMenu->actions();
-    for (const auto& action : actions) {
-        if (action->data().toDouble() == leftValue) {
-            action->setChecked(true);
-            break;
-        }
-    }
+    // The push handler may have set the left value.
+    // Check the corresponding QAction.
+    setCheckedActionByValue(getControlParameterLeft());
 }
 
 void WEffectPushButton::mouseReleaseEvent(QMouseEvent* e) {
     // Pass all other release events to the base class.
     WPushButton::mouseReleaseEvent(e);
 
-    // The release handler may have set the left value. Check the corresponding
-    // QAction.
-    const double leftValue = getControlParameterLeft();
-    const QList<QAction*> actions = m_pButtonMenu->actions();
+    // The release handler may have set the left value.
+    // Check the corresponding QAction.
+    setCheckedActionByValue(getControlParameterLeft());
+}
+
+QMenu* WEffectPushButton::getMenu() {
+    if (m_pButtonMenu == nullptr) {
+        m_pButtonMenu = new QMenu(this);
+        connect(m_pButtonMenu,
+                &QMenu::triggered,
+                this,
+                &WEffectPushButton::slotActionChosen);
+    }
+    return m_pButtonMenu;
+}
+
+bool WEffectPushButton::menuIsCreated() {
+    return m_pButtonMenu != nullptr;
+}
+
+void WEffectPushButton::setCheckedActionByValue(double value) {
+    if (!menuIsCreated()) {
+        return;
+    }
+    QMenu* pMenu = getMenu();
+    const QList<QAction*> actions = pMenu->actions();
     for (QAction* action : actions) {
-        if (action->data().toDouble() == leftValue) {
+        if (action->data().toDouble() == value) {
             action->setChecked(true);
             break;
         }
@@ -94,11 +103,15 @@ void WEffectPushButton::mouseReleaseEvent(QMouseEvent* e) {
 }
 
 void WEffectPushButton::parameterUpdated() {
+    VERIFY_OR_DEBUG_ASSERT(m_pEffectParameterSlot) {
+        return;
+    }
+
     // Set tooltip
-    if (m_pEffectParameterSlot) {
-        setBaseTooltip(QString("%1\n%2").arg(
-                       m_pEffectParameterSlot->name(),
-                       m_pEffectParameterSlot->description()));
+    if (m_pEffectParameterSlot->isLoaded()) {
+        setBaseTooltip(QStringLiteral("%1\n%2").arg(
+                m_pEffectParameterSlot->name(),
+                m_pEffectParameterSlot->description()));
     } else {
         // The button should be hidden by the skin when the buttonparameterX_loaded
         // ControlObject indicates no parameter is loaded, so this tooltip should
@@ -106,9 +119,8 @@ void WEffectPushButton::parameterUpdated() {
         setBaseTooltip("");
     }
 
-    m_pButtonMenu->clear();
     EffectManifestParameterPointer pManifest = m_pEffectParameterSlot->getManifest();
-    QList<QPair<QString, double> > options;
+    QList<QPair<QString, double>> options;
     if (pManifest) {
         options = pManifest->getSteps();
     }
@@ -120,11 +132,19 @@ void WEffectPushButton::parameterUpdated() {
         m_iNoStates = 2;
         return;
     }
-    double value = getControlParameterLeft();
 
-    auto* actionGroup = new QActionGroup(m_pButtonMenu);
+    // Only populate menu if it exists (created on demand on right-click)
+    if (!menuIsCreated()) {
+        return;
+    }
+
+    QMenu* pMenu = getMenu();
+    pMenu->clear();
+    const double value = getControlParameterLeft();
+
+    auto* actionGroup = new QActionGroup(pMenu);
     actionGroup->setExclusive(true);
-    for (const auto& option : qAsConst(options)) {
+    for (const auto& option : std::as_const(options)) {
         // action is added automatically to actionGroup
         auto* action = new QAction(actionGroup);
         // qDebug() << options[i].first;
@@ -135,11 +155,11 @@ void WEffectPushButton::parameterUpdated() {
         if (option.second == value) {
             action->setChecked(true);
         }
-        m_pButtonMenu->addAction(action);
+        pMenu->addAction(action);
     }
 }
 
-void WEffectPushButton::slotActionChosen(QAction* action) {
-    action->setChecked(true);
-    setControlParameter(action->data().toDouble());
+void WEffectPushButton::slotActionChosen(QAction* pAction) {
+    pAction->setChecked(true);
+    setControlParameterLeftDown(pAction->data().toDouble());
 }

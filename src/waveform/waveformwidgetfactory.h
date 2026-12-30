@@ -1,33 +1,87 @@
 #pragma once
 
 #include <QObject>
+#include <QSurfaceFormat>
 #include <QVector>
+#include <memory>
 #include <vector>
 
 #include "preferences/usersettings.h"
-#include "skin/skincontext.h"
+#include "skin/legacy/skincontext.h"
 #include "util/performancetimer.h"
 #include "util/singleton.h"
-#include "waveform/waveform.h"
+#include "waveform/renderers/allshader/waveformrenderersignalbase.h"
+#include "waveform/renderers/waveformrenderersignalbase.h"
 #include "waveform/widgets/waveformwidgettype.h"
+#include "waveform/widgets/waveformwidgetvars.h"
 
-class WVuMeter;
+class WVuMeterLegacy;
+class WVuMeterBase;
 class WWaveformViewer;
 class WaveformWidgetAbstract;
 class VSyncThread;
 class GuiTick;
 class VisualsManager;
+class ControlObject;
 
 class WaveformWidgetAbstractHandle {
   public:
     WaveformWidgetAbstractHandle();
+    WaveformWidgetAbstractHandle(WaveformWidgetType::Type type,
+            QList<WaveformWidgetBackend> backends
+#ifdef MIXXX_USE_QOPENGL
+            ,
+            int supportedOptions
+#endif
+            )
+            : m_type(type), m_backends(std::move(backends))
+#ifdef MIXXX_USE_QOPENGL
+              ,
+              m_supportedOption(supportedOptions)
+#endif
+    {
+    }
 
     WaveformWidgetType::Type getType() const { return m_type;}
-    QString getDisplayName() const { return m_displayString;}
+    const QList<WaveformWidgetBackend>& getBackend() const {
+        return m_backends;
+    }
+    bool supportAcceleration() const {
+        for (auto backend : m_backends) {
+            if (backend == WaveformWidgetBackend::GL ||
+                    backend == WaveformWidgetBackend::GLSL
+#ifdef MIXXX_USE_QOPENGL
+                    || backend == WaveformWidgetBackend::AllShader
+#endif
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+    bool supportSoftware() const {
+        return m_backends.contains(WaveformWidgetBackend::None);
+    }
+
+#ifdef MIXXX_USE_QOPENGL
+    WaveformRendererSignalBase::Options supportedOptions(
+            WaveformWidgetBackend backend) const {
+        return backend == WaveformWidgetBackend::AllShader
+                ? m_supportedOption
+                : WaveformRendererSignalBase::Option::None;
+    }
+#endif
+
+    QString getDisplayName() const;
+    static QString getDisplayName(WaveformWidgetType::Type type);
 
   private:
     WaveformWidgetType::Type m_type;
-    QString m_displayString;
+    QList<WaveformWidgetBackend> m_backends;
+#ifdef MIXXX_USE_QOPENGL
+    // Only relevant for Allshader (accelerated) backend. Other backends don't implement options
+    WaveformRendererSignalBase::Options m_supportedOption;
+#endif
 
     friend class WaveformWidgetFactory;
 };
@@ -39,13 +93,13 @@ class WaveformWidgetHolder {
     WaveformWidgetHolder& operator=(WaveformWidgetHolder&&) = default;
   private:
     WaveformWidgetHolder(
-            WaveformWidgetAbstract* waveformWidget,
-            WWaveformViewer* waveformViewer,
+            WaveformWidgetAbstract* pWaveformWidget,
+            WWaveformViewer* pWaveformViewer,
             const QDomNode& skinNode,
             const SkinContext& parentContext);
 
-    WaveformWidgetAbstract* m_waveformWidget;
-    WWaveformViewer* m_waveformViewer;
+    WaveformWidgetAbstract* m_pWaveformWidget;
+    WWaveformViewer* m_pWaveformViewer;
     QDomNode m_skinNodeCache;
     SkinContext m_skinContextCache;
 
@@ -54,13 +108,20 @@ class WaveformWidgetHolder {
 
 //########################################
 
-class WaveformWidgetFactory : public QObject, public Singleton<WaveformWidgetFactory> {
+class WaveformWidgetFactory : public QObject,
+                              public Singleton<WaveformWidgetFactory> {
     Q_OBJECT
   public:
-    //TODO merge this enum with the waveform analyzer one
-    enum FilterIndex { All = 0, Low = 1, Mid = 2, High = 3, FilterCount = 4};
-
     bool setConfig(UserSettingsPointer config);
+
+#ifdef MIXXX_USE_QML
+    static void setQmlMode(bool enabled) {
+        s_qmlMode = enabled;
+    }
+    static bool isQmlMode() {
+        return s_qmlMode;
+    }
+#endif
 
     /// Creates the waveform widget using the type set with setWidgetType
     /// and binds it to the viewer.
@@ -72,15 +133,28 @@ class WaveformWidgetFactory : public QObject, public Singleton<WaveformWidgetFac
 
     void setFrameRate(int frameRate);
     int getFrameRate() const { return m_frameRate;}
-//    bool getVSync() const { return m_vSyncType;}
+    // bool getVSync() const { return m_vSyncType;}
     void setEndOfTrackWarningTime(int endTime);
     int getEndOfTrackWarningTime() const { return m_endOfTrackWarningTime;}
 
+    /// Returns whether Mixxx has started with Open GL support. In this case
+    /// isOpenGlesAvailable() returns false.
+    /// Note: The Macro MIXXX_USE_QOPENGL selects the Qt6 openGL implementation
+    /// Of Qt inside the Mixxx source.
     bool isOpenGlAvailable() const { return m_openGlAvailable;}
+    /// Returns whether Mixxx has started with Open GLES support. In this case
+    /// isOpenGlAvailable() returns false. It may also happen that
     bool isOpenGlesAvailable() const { return m_openGlesAvailable;}
     QString getOpenGLVersion() const { return m_openGLVersion;}
 
     bool isOpenGlShaderAvailable() const { return m_openGLShaderAvailable;}
+
+    WaveformWidgetBackend getBackendFromConfig() const;
+    WaveformWidgetBackend preferredBackend() const;
+    static WaveformWidgetType::Type defaultType() {
+        return WaveformWidgetType::RGB;
+    }
+    void setDefaultBackend();
 
     /// Sets the widget type and saves it to configuration.
     /// Returns false and sets EmtpyWaveform if type is invalid
@@ -92,6 +166,81 @@ class WaveformWidgetFactory : public QObject, public Singleton<WaveformWidgetFac
     /// dialog.
     bool setWidgetTypeFromHandle(int handleIndex, bool force = false);
     WaveformWidgetType::Type getType() const { return m_type;}
+    QString getTypeDisplayName() const {
+        return WaveformWidgetAbstractHandle::getDisplayName(m_type);
+    }
+    int getHandleIndex() {
+        return findHandleIndexFromType(m_type);
+    }
+    int findHandleIndexFromType(WaveformWidgetType::Type type);
+    bool widgetTypeSupportsAcceleration(WaveformWidgetType::Type type);
+    bool widgetTypeSupportsSoftware(WaveformWidgetType::Type type);
+    bool widgetTypeSupportsUntilMark() const;
+    bool widgetTypeSupportsStems() const;
+
+    // Defaults of the "beats/time until next marker" waveform options.
+    // Align and height limit are stored as combobox indices, see
+    // toUntilMarkAlign() and toUntilMarkTextHeightLimit().
+    static constexpr bool kUntilMarkShowBeatsDefault = false;
+    static constexpr bool kUntilMarkShowTimeDefault = false;
+    static constexpr int kUntilMarkAlignDefaultIndex = 1; // Center
+    static constexpr int kUntilMarkTextPointSizeDefault = 24;
+    static constexpr int kUntilMarkTextHeightLimitDefaultIndex = 0; // 1/3 of viewer
+
+    // Defaults of the stem waveform options.
+    static constexpr bool kStemReorderOnChangeDefault = true;
+    static constexpr double kStemOpacityDefault = 0.75;
+    static constexpr double kStemOutlineOpacityDefault = 0.15;
+
+    void setUntilMarkShowBeats(bool value);
+    void setUntilMarkShowTime(bool value);
+    void setUntilMarkAlign(Qt::Alignment align);
+    void setUntilMarkTextPointSize(int value);
+    void setUntilMarkTextHeightLimit(float value);
+
+#ifdef __STEM__
+    void setStemReorderOnChange(bool value);
+    void setStemOutlineOpacity(float value);
+    void setStemOpacity(float value);
+    void setStemSplitTracks(bool value);
+#endif
+
+    bool getUntilMarkShowBeats() const {
+        return m_untilMarkShowBeats;
+    }
+    bool getUntilMarkShowTime() const {
+        return m_untilMarkShowTime;
+    }
+    Qt::Alignment getUntilMarkAlign() const {
+        return m_untilMarkAlign;
+    }
+    int getUntilMarkTextPointSize() const {
+        return m_untilMarkTextPointSize;
+    }
+    float getUntilMarkTextHeightLimit() const {
+        return m_untilMarkTextHeightLimit;
+    }
+#ifdef __STEM__
+    bool isStemReorderOnChange() const {
+        return m_stemReorderOnChange;
+    }
+    float getStemOutlineOpacity() const {
+        return m_stemOutlineOpacity;
+    }
+    float getStemOpacity() const {
+        return m_stemOpacity;
+    }
+    bool isStemSplitTracks() const {
+        return m_stemSplitTracks;
+    }
+#endif
+    static Qt::Alignment toUntilMarkAlign(int index);
+    static int toUntilMarkAlignIndex(Qt::Alignment align);
+    static float toUntilMarkTextHeightLimit(int index);
+    static int toUntilMarkTextHeightLimitIndex(float value);
+
+    /// Returns the desired surface format for the OpenGLWindow
+    static QSurfaceFormat getSurfaceFormat(UserSettingsPointer pConfig = nullptr);
 
   protected:
     bool setWidgetType(
@@ -108,34 +257,76 @@ class WaveformWidgetFactory : public QObject, public Singleton<WaveformWidgetFac
     void setDisplayBeatGridAlpha(int alpha);
     int getBeatGridAlpha() const { return m_beatGridAlpha; }
 
-    void setVisualGain(FilterIndex index, double gain);
-    double getVisualGain(FilterIndex index) const;
+    void setVisualGain(BandIndex index, double gain);
+    double getVisualGain(BandIndex index) const;
+    static double getVisualGainDefault(BandIndex index);
 
     void setOverviewNormalized(bool normalize);
-    int isOverviewNormalized() const { return m_overviewNormalized;}
+    bool isOverviewNormalized() const {
+        return m_overviewNormalized;
+    }
+    static bool isOverviewNormalizedDefault();
 
-    const QVector<WaveformWidgetAbstractHandle> getAvailableTypes() const { return m_waveformWidgetHandles;}
-    void getAvailableVSyncTypes(QList<QPair<int, QString > >* list);
+    WaveformWidgetBackend setAcceleration(bool enabled);
+
+    allshader::WaveformRendererSignalBase::Options getWaveformOptions();
+    allshader::WaveformRendererSignalBase::Options getWaveformOptionsSupportedByType(
+            WaveformWidgetType::Type type, WaveformWidgetBackend backend);
+    void setWaveformOption(allshader::WaveformRendererSignalBase::Option option,
+            bool enabled,
+            WaveformWidgetType::Type type);
+    void resetWaveformOptions();
+
+    const QVector<WaveformWidgetAbstractHandle>& getAvailableTypes() const {
+        return m_waveformWidgetHandles;
+    }
+    void getAvailableVSyncTypes(QList<QPair<int, QString>>* list);
     void destroyWidgets();
 
-    void addTimerListener(WVuMeter* pWidget);
+    void addVuMeter(WVuMeterLegacy* pWidget);
+    void addVuMeter(WVuMeterBase* pWidget);
 
-    void startVSync(GuiTick* pGuiTick, VisualsManager* pVisualsManager);
-    void setVSyncType(int vsType);
-    int getVSyncType();
+    void startVSync(GuiTick* pGuiTick, VisualsManager* pVisualsManager, bool useQML);
+
+    // QML waveforms are refreshed by Qt Quick rather than VSyncThread. Keep
+    // the shared preferences page's frame-rate telemetry working by reporting
+    // completed scene-graph frames through the same signal used by legacy
+    // waveforms.
+    // Returns true when a new one-second average was published.
+    bool reportQmlFrame();
+
+    double actualFrameRate() const {
+        return m_actualFrameRate;
+    }
 
     void setPlayMarkerPosition(double position);
     double getPlayMarkerPosition() const { return m_playMarkerPosition; }
 
     void notifyZoomChange(WWaveformViewer *viewer);
 
-    WaveformWidgetType::Type autoChooseWidgetType() const;
-
   signals:
     void waveformUpdateTick();
     void waveformMeasured(float frameRate, int droppedFrames);
     void renderSpinnies(VSyncThread*);
     void swapSpinnies();
+    void renderVuMeters(VSyncThread*);
+    void swapVuMeters();
+
+    void overviewScalingChanged();
+    void visualGainChanged(double allChannelGain, double lowGain, double midGain, double highGain);
+
+    void untilMarkShowBeatsChanged(bool value);
+    void untilMarkShowTimeChanged(bool value);
+    void untilMarkAlignChanged(Qt::Alignment align);
+    void untilMarkTextPointSizeChanged(int value);
+    void untilMarkTextHeightLimitChanged(float value);
+
+#ifdef __STEM__
+    void stemReorderOnChangeChanged(bool value);
+    void stemOutlineOpacityChanged(float value);
+    void stemOpacityChanged(float value);
+    void stemSplitTracksChanged(bool value);
+#endif
 
   public slots:
     void slotSkinLoaded();
@@ -149,14 +340,29 @@ class WaveformWidgetFactory : public QObject, public Singleton<WaveformWidgetFac
   private slots:
     void render();
     void swap();
+    void swapAndRender();
+    void slotFrameSwapped();
 
   private:
+    void renderSelf();
+    void swapSelf();
+
+    void addHandle(
+            QHash<WaveformWidgetType::Type, QList<WaveformWidgetBackend>>&
+                    collectedHandles,
+            WaveformWidgetType::Type type,
+            const WaveformWidgetVars& vars) const;
     void evaluateWidgets();
-    WaveformWidgetAbstract* createWaveformWidget(WaveformWidgetType::Type type, WWaveformViewer* viewer);
+    template<typename WaveformT>
+    QString buildWidgetDisplayName() const;
+    WaveformWidgetAbstract* createAllshaderWaveformWidget(
+            WaveformWidgetType::Type type,
+            WWaveformViewer* pViewer);
+    WaveformWidgetAbstract* createWaveformWidget(
+            WaveformWidgetType::Type type, WWaveformViewer* pViewer);
     int findIndexOf(WWaveformViewer* viewer) const;
 
     WaveformWidgetType::Type findTypeFromHandleIndex(int index);
-    int findHandleIndexFromType(WaveformWidgetType::Type type);
 
     //All type of available widgets
 
@@ -164,6 +370,10 @@ class WaveformWidgetFactory : public QObject, public Singleton<WaveformWidgetFac
 
     //Currently in use widgets/visual/node
     std::vector<WaveformWidgetHolder> m_waveformWidgetHolders;
+
+#ifdef MIXXX_USE_QML
+    static inline bool s_qmlMode{false};
+#endif
 
     WaveformWidgetType::Type m_type;
     WaveformWidgetType::Type m_configType;
@@ -175,18 +385,45 @@ class WaveformWidgetFactory : public QObject, public Singleton<WaveformWidgetFac
     int m_endOfTrackWarningTime;
     double m_defaultZoom;
     bool m_zoomSync;
-    double m_visualGain[FilterCount];
+    double m_visualGain[BandCount];
     bool m_overviewNormalized;
 
+    bool m_untilMarkShowBeats;
+    bool m_untilMarkShowTime;
+    Qt::Alignment m_untilMarkAlign;
+    int m_untilMarkTextPointSize;
+    float m_untilMarkTextHeightLimit;
+
+#ifdef __STEM__
+    bool m_stemReorderOnChange;
+    float m_stemOutlineOpacity;
+    float m_stemOpacity;
+    bool m_stemSplitTracks;
+    std::unique_ptr<ControlObject> m_pStemSplitTracksControl;
+#endif
     bool m_openGlAvailable;
+#ifdef MIXXX_USE_QOPENGL
     bool m_openGlesAvailable;
+#endif
     QString m_openGLVersion;
     bool m_openGLShaderAvailable;
     int m_beatGridAlpha;
 
-    VSyncThread* m_vsyncThread;
+    VSyncThread* m_pVsyncThread;
     GuiTick* m_pGuiTick;  // not owned
     VisualsManager* m_pVisualsManager;  // not owned
+
+    // TODO(#13245): Migrate the following methods to smart pointer.
+    WaveformWidgetAbstract* createFilteredWaveformWidget(
+            WWaveformViewer* viewer,
+            WaveformRendererSignalBase::Options option);
+    WaveformWidgetAbstract* createHSVWaveformWidget(WWaveformViewer* viewer,
+            WaveformRendererSignalBase::Options option);
+    WaveformWidgetAbstract* createRGBWaveformWidget(WWaveformViewer* viewer,
+            WaveformRendererSignalBase::Options option);
+    WaveformWidgetAbstract* createStackedWaveformWidget(WWaveformViewer* viewer);
+    WaveformWidgetAbstract* createSimpleWaveformWidget(WWaveformViewer* viewer);
+    WaveformWidgetAbstract* createVSyncTestWaveformWidget(WWaveformViewer* viewer);
 
     //Debug
     PerformanceTimer m_time;

@@ -1,16 +1,23 @@
 @ECHO OFF
 SETLOCAL ENABLEDELAYEDEXPANSION
-REM this í is just to force some editors to recognize this file as ANSI, not UTF8.
 
-CALL :REALPATH %~dp0\..
+CALL :REALPATH "%~dp0\.."
 SET MIXXX_ROOT=%RETVAL%
 
-IF NOT DEFINED PLATFORM (
-    SET PLATFORM=x64
+REM Detect host architecture
+IF /I "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
+    SET "HOST_ARCH=x64"
+) else IF /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" (
+    SET "HOST_ARCH=arm64"
+) else (
+    echo ^Error: Unknown processor architecture: %PROCESSOR_ARCHITECTURE%
+    PAUSE
+    EXIT /B 1
 )
 
-IF NOT DEFINED CONFIGURATION (
-    SET CONFIGURATION=release-fastbuild
+IF NOT DEFINED PLATFORM (
+    ECHO ^Info: The PLATFORM environment variable is not defined. Using host's PROCESSOR_ARCHITECTURE=%PROCESSOR_ARCHITECTURE%.
+    SET "PLATFORM=%HOST_ARCH%"
 )
 
 IF NOT DEFINED BUILDENV_BASEPATH (
@@ -25,6 +32,39 @@ IF NOT DEFINED INSTALL_ROOT (
     SET INSTALL_ROOT=%MIXXX_ROOT%\install
 )
 
+IF /I "%PLATFORM%"=="arm64" (
+    IF DEFINED BUILDENV_RELEASE (
+        SET BUILDENV_BRANCH=2.7-rel
+        SET VCPKG_TARGET_TRIPLET=arm64-windows-release
+        SET BUILDENV_NAME=mixxx-deps-2.7-arm64-windows-rel-cf1cceaf
+        SET BUILDENV_SHA256=7f8beb894ebea4e120f5f798d82052080cfba946fe01a08900d9165ec320fd9a
+    ) ELSE (
+        SET BUILDENV_BRANCH=2.7
+        SET VCPKG_TARGET_TRIPLET=arm64-windows
+        SET BUILDENV_NAME=mixxx-deps-2.7-arm64-windows-12979a12
+        SET BUILDENV_SHA256=78690a19bbe50af89b34f27c4d705eece32bd9c92fc70f91d15a9fb04680adc3
+    )
+) ELSE IF /I "%PLATFORM%"=="x64" (
+    IF DEFINED BUILDENV_RELEASE (
+        SET BUILDENV_BRANCH=2.7-rel
+        SET VCPKG_TARGET_TRIPLET=x64-windows-release
+        SET BUILDENV_NAME=mixxx-deps-2.7-x64-windows-rel-cf1cceaf
+        SET BUILDENV_SHA256=d71590a48ff1c354cda8e842b1822bd369bb0ddb2b50f68788f7e9935193404e
+    ) ELSE (
+        SET BUILDENV_BRANCH=2.7
+        SET VCPKG_TARGET_TRIPLET=x64-windows
+        SET BUILDENV_NAME=mixxx-deps-2.7-x64-windows-12979a12
+        SET BUILDENV_SHA256=1f6751fe04b43235b5a8f92c3b9e31758e3c7eb124475be95f8c12d3150f46b6
+    )
+) ELSE (
+    ECHO ^ERROR: Unsupported PLATFORM: %PLATFORM%
+    ECHO ^Please refer to the following guide to manually build the vcpkg environment:"
+    ECHO ^https://github.com/mixxxdj/mixxx/wiki/Compiling-dependencies-for-macOS-arm64"
+    PAUSE
+    EXIT /B 1
+)
+SET BUILDENV_URL=https://downloads.mixxx.org/dependencies/!BUILDENV_BRANCH!/Windows/!BUILDENV_NAME!.zip
+
 IF "%~1"=="" (
     REM In case of manual start by double click no arguments are specified: Default to COMMAND_setup
     CALL :COMMAND_setup
@@ -33,85 +73,83 @@ IF "%~1"=="" (
     CALL :COMMAND_%1
 )
 
+REM Make These permanent, not local to the batch script.
+ENDLOCAL & SET "MIXXX_VCPKG_ROOT=%MIXXX_VCPKG_ROOT%" & SET "VCPKG_DEFAULT_TRIPLET=%VCPKG_DEFAULT_TRIPLET%" & SET "X_VCPKG_APPLOCAL_DEPS_INSTALL=%X_VCPKG_APPLOCAL_DEPS_INSTALL%" & SET "CMAKE_GENERATOR=%CMAKE_GENERATOR%" & SET "BUILDENV_BASEPATH=%BUILDENV_BASEPATH%" & SET "BUILDENV_URL=%BUILDENV_URL%" & SET "BUILDENV_SHA256=%BUILDENV_SHA256%"
+
 EXIT /B 0
 
 :COMMAND_name
-    CALL :READ_ENVNAME
     IF DEFINED GITHUB_ENV (
-        ECHO BUILDENV_NAME=!RETVAL! >> !GITHUB_ENV!
+        ECHO BUILDENV_NAME=%BUILDENV_NAME% >> !GITHUB_ENV!
     )
     GOTO :EOF
 
 :COMMAND_setup
-    CALL :READ_ENVNAME
-    SET BUILDENV_NAME=%RETVAL%
     SET BUILDENV_PATH=%BUILDENV_BASEPATH%\%BUILDENV_NAME%
-    SET CMAKE_TOOLCHAIN_FILE=%BUILDENV_PATH%\scripts\buildsystems\vcpkg.cmake
+    ECHO ^Build environment path: !BUILDENV_PATH!
 
-    IF NOT EXIST %BUILDENV_BASEPATH% (
-        ECHO ### Create subdirectory buildenv ###
-        MD %BUILDENV_BASEPATH%
-    )
+    SET "MIXXX_VCPKG_ROOT=!BUILDENV_PATH!"
+    SET "CMAKE_GENERATOR=Ninja"
+    SET "CMAKE_PREFIX_PATH=!BUILDENV_PATH!\installed\!VCPKG_TARGET_TRIPLET!"
 
-    IF NOT EXIST %BUILDENV_PATH% (
-        ECHO ### Download prebuild build environment ###
-        SET BUILDENV_URL=https://downloads.mixxx.org/dependencies/2.3/Windows/!BUILDENV_NAME!.zip
-        IF NOT EXIST !BUILDENV_PATH!.zip (
-            ECHO ### Download prebuild build environment from !BUILDENV_URL! to !BUILDENV_PATH!.zip ###
-            BITSADMIN /transfer buildenvjob /download /priority normal !BUILDENV_URL! !BUILDENV_PATH!.zip
-            REM TODO: verify download using sha256sum?
-        )
-        ECHO ### Unpacking !BUILDENV_PATH!.zip ###
-        CALL :UNZIP "!BUILDENV_PATH!.zip" "!BUILDENV_BASEPATH!"
-        ECHO ### Unpacking complete. ###
-        DEL /f /q %BUILDENV_PATH%.zip
-    )
-
-    ECHO ### Build environment path: !BUILDENV_PATH! ###
-    ENDLOCAL
-
-    SET PATH=!BUILDENV_PATH!\bin;!PATH!
-    SET CMAKE_PREFIX_PATH=!BUILDENV_PATH!
-
-    ECHO ^Environent Variables:
-    ECHO ^- PATH=!PATH!
-    ECHO ^CMake Configuration:
-    ECHO ^- CMAKE_PREFIX_PATH=!CMAKE_PREFIX_PATH!
+    ECHO ^Environment Variables:
+    ECHO ^- MIXXX_VCPKG_ROOT='!MIXXX_VCPKG_ROOT!'
+    ECHO ^- CMAKE_GENERATOR='!CMAKE_GENERATOR!'
+    ECHO ^- BUILDENV_BASEPATH='!BUILDENV_BASEPATH!'
+    ECHO ^- BUILDENV_URL='!BUILDENV_URL!'
+    ECHO ^- BUILDENV_SHA256='!BUILDENV_SHA256!'
 
     IF DEFINED GITHUB_ENV (
-        ECHO CMAKE_ARGS_EXTRA=-DX_VCPKG_APPLOCAL_DEPS_INSTALL=ON -DCMAKE_TOOLCHAIN_FILE=!CMAKE_TOOLCHAIN_FILE! -DVCPKG_TARGET_TRIPLET=x64-windows>>!GITHUB_ENV!
-        ECHO PATH=!PATH!>>!GITHUB_ENV!
-    ) else (
+        ECHO MIXXX_VCPKG_ROOT=!MIXXX_VCPKG_ROOT!>>!GITHUB_ENV!
+        ECHO CMAKE_GENERATOR=!CMAKE_GENERATOR!>>!GITHUB_ENV!
+        ECHO VCPKG_TARGET_TRIPLET=!VCPKG_TARGET_TRIPLET!>>!GITHUB_ENV!
+        ECHO BUILDENV_BASEPATH=!BUILDENV_BASEPATH!>>!GITHUB_ENV!
+        ECHO BUILDENV_URL=!BUILDENV_URL!>>!GITHUB_ENV!
+        ECHO BUILDENV_SHA256=!BUILDENV_SHA256!>>!GITHUB_ENV!
+    ) ELSE (
+        ECHO ^Generating "CMakeSettings.json"...
         CALL :GENERATE_CMakeSettings_JSON
 
-        IF NOT EXIST %BUILD_ROOT% (
-            ECHO ### Create subdirectory build ###
-            MD %BUILD_ROOT%
+        IF NOT EXIST "%BUILD_ROOT%" (
+            ECHO ^Creating subdirectory "build"...
+            MD "%BUILD_ROOT%"
         )
 
-        IF NOT EXIST %INSTALL_ROOT% (
-            ECHO ### Create subdirectory install ###
-            MD %INSTALL_ROOT%
+        IF NOT EXIST "%INSTALL_ROOT%" (
+            ECHO ^Creating subdirectory "install"...
+            MD "%INSTALL_ROOT%"
         )
     )
     GOTO :EOF
 
 
-:UNZIP <newzipfile> <ExtractTo>
-  SET vbs="%temp%\_.vbs"
-  IF EXIST %vbs% del /f /q %vbs%
-  >%vbs%  echo Set fso = CreateObject("Scripting.FileSystemObject")
-  >>%vbs% echo If NOT fso.FolderExists(%2) Then
-  >>%vbs% echo fso.CreateFolder(%2)
-  >>%vbs% echo End If
-  >>%vbs% echo Set objShell = CreateObject("Shell.Application")
-  >>%vbs% echo Set FilesInZip=objShell.NameSpace(%1).items
-  >>%vbs% echo objShell.NameSpace(%2).CopyHere(FilesInZip)
-  >>%vbs% echo Set fso = Nothing
-  >>%vbs% echo Set objShell = Nothing
-  cscript //nologo %vbs%
-  IF EXIST %vbs% DEL /f /q %vbs%
-  GOTO :EOF
+:DETECT_SEVENZIP
+    SET SEVENZIP_PATH="7z.exe"
+    !SEVENZIP_PATH! --help >NUL 2>NUL
+    IF errorlevel 1 (
+        SET SEVENZIP_PATH="c:\Program Files\7-Zip\7z.exe"
+        !SEVENZIP_PATH! --help >NUL 2>NUL
+        IF errorlevel 1 (
+            SET SEVENZIP_PATH="c:\Program Files (x86)\7-Zip\7z.exe"
+            !SEVENZIP_PATH! --help >NUL 2>NUL
+            if errorlevel 1 (
+                SET SEVENZIP_PATH=""
+            )
+        )
+    )
+    SET RETVAL=!SEVENZIP_PATH!
+    GOTO :EOF
+
+
+:UNZIP_SEVENZIP <7zippath> <newzipfile> <ExtractTo>
+    %1 x "-o%~3" %2
+    GOTO :EOF
+
+
+:UNZIP_POWERSHELL <newzipfile> <ExtractTo>
+    SET SCRIPTDIR=%~dp0
+    powershell -executionpolicy bypass -File "%SCRIPTDIR%\unzip.ps1" %1 %2
+    GOTO :EOF
 
 
 :REALPATH
@@ -119,69 +157,72 @@ EXIT /B 0
     GOTO :EOF
 
 
-:READ_ENVNAME
-    ECHO ### Read name of prebuild environment from: %MIXXX_ROOT%\packaging\windows\build_environment ###
-    SET /P BUILDENV_NAME=<%MIXXX_ROOT%\packaging\windows\build_environment
-    SET BUILDENV_NAME=!BUILDENV_NAME:PLATFORM=%PLATFORM%!
-    SET BUILDENV_NAME=!BUILDENV_NAME:CONFIGURATION=%CONFIGURATION%!
-    SET RETVAL=%BUILDENV_NAME%
-    ECHO "%RETVAL%"
-    GOTO :EOF
-
 :GENERATE_CMakeSettings_JSON
 REM Generate CMakeSettings.json which is read by MS Visual Studio to determine the supported CMake build environments
     SET CMakeSettings=%MIXXX_ROOT%\CMakeSettings.json
-    IF EXIST %CMakeSettings% (
-        ECHO ### CMakeSettings.json exist: Rename old file to CMakeSettings__YYYY-MM-DD_HH-MM-SS.json ###
-        FOR /f "delims=" %%a in ('wmic OS Get localdatetime ^| find "."') do set DateTime=%%a
-        REN %CMakeSettings% CMakeSettings__!DateTime:~0,4!-!DateTime:~4,2!-!DateTime:~6,2!_!DateTime:~8,2!-!DateTime:~10,2!-!DateTime:~12,2!.json
+    IF EXIST "%CMakeSettings%" (
+        REM Use PowerShell to generate timestamp (wmic removed on Win11 25H2)
+        for /f %%i in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMddHHmmss"') do set DateTime=%%i
+        SET CMakeSettingsBackup=CMakeSettings_!DateTime:~0,4!-!DateTime:~4,2!-!DateTime:~6,2!_!DateTime:~8,2!-!DateTime:~10,2!-!DateTime:~12,2!.json
+        ECHO CMakeSettings.json already exists, creating backup at "!CMakeSettingsBackup!"...
+        REN "%CMakeSettings%" "!CMakeSettingsBackup!"
     )
-    ECHO ### Create new CMakeSettings.json ###
 
     CALL :SETANSICONSOLE
     SET OLDCODEPAGE=%RETVAL%
-    REM set byte order mark (BOM) for the file .
-    REM WARNING: Ensure that the script is saved as ANSI, or these characters will not
-    REM contain the correct values. Correct values are EF BB BF (&iuml; &raquo; &iquest;) .
-    REM The last character is an actual character for the file, the start "{"
-    >"%CMakeSettings%" echo ï»¿{
+    REM Start with a UTF-8-BOM
+    REM Correct values are EF BB BF (&iuml; &raquo; &iquest;)
+    REM Make sure the BOM is not removed from UTF-8-BOM.txt
+    copy "%MIXXX_ROOT%\tools\UTF-8-BOM.txt" "%CMakeSettings%"
     CALL :SETUTF8CONSOLE
 
-    >>%CMakeSettings% echo   "configurations": [
+    >>"%CMakeSettings%" echo {
+    >>"%CMakeSettings%" echo   "configurations": [
     SET configElementTermination=,
-    CALL :Configuration2CMakeSettings_JSON off       Debug
+    IF NOT DEFINED BUILDENV_RELEASE (
+        CALL :Configuration2CMakeSettings_JSON off       Debug
+    )
     CALL :Configuration2CMakeSettings_JSON legacy    RelWithDebInfo
     CALL :Configuration2CMakeSettings_JSON portable  RelWithDebInfo
     SET configElementTermination=
     CALL :Configuration2CMakeSettings_JSON native    Release
-    >>%CMakeSettings% echo   ]
-    >>%CMakeSettings% echo }
+    >>"%CMakeSettings%" echo   ]
+    >>"%CMakeSettings%" echo }
+
+    echo ^You can now open CMakeSetting.json from Visual Studio
+    echo ^or configure cmake from the command line in an EMPTY build directory via:
+    echo ^cmake -DCMAKE_TOOLCHAIN_FILE=!MIXXX_VCPKG_ROOT!\scripts\buildsystems\vcpkg.cmake %MIXXX_ROOT%
+
     CALL :RESTORECONSOLE %OLDCODEPAGE%
     GOTO :EOF
 
 :Configuration2CMakeSettings_JSON <optimize> <configurationtype>
-    >>%CMakeSettings% echo     {
-    >>%CMakeSettings% echo       "name": "!PLATFORM!__%1",
-    >>%CMakeSettings% echo       "buildRoot": "!BUILD_ROOT:\=\\!\\${name}",
-    >>%CMakeSettings% echo       "configurationType": "%2",
-    >>%CMakeSettings% echo       "enableClangTidyCodeAnalysis": true,
-    >>%CMakeSettings% echo       "generator": "Ninja",
-    >>%CMakeSettings% echo       "inheritEnvironments": [ "msvc_!PLATFORM!_!PLATFORM!" ],
-    >>%CMakeSettings% echo       "installRoot": "!INSTALL_ROOT:\=\\!\\${name}",
-    >>%CMakeSettings% echo       "cmakeToolchain": "!BUILDENV_PATH:\=\\!\\scripts\\buildsystems\\vcpkg.cmake",
-    >>%CMakeSettings% echo       "intelliSenseMode": "windows-msvc-!PLATFORM!",
-    >>%CMakeSettings% echo       "variables": [
+    >>"%CMakeSettings%" echo     {
+    >>"%CMakeSettings%" echo       "name": "!PLATFORM!__%1",
+    >>"%CMakeSettings%" echo       "buildRoot": "!BUILD_ROOT:\=\\!\\${name}",
+    >>"%CMakeSettings%" echo       "configurationType": "%2",
+    >>"%CMakeSettings%" echo       "enableClangTidyCodeAnalysis": true,
+    >>"%CMakeSettings%" echo       "generator": "Ninja",
+    REM <compiler>_<architecture>_<host_arch>
+    >>"%CMakeSettings%" echo       "inheritEnvironments": [ "msvc_!PLATFORM!_!HOST_ARCH!" ],
+    >>"%CMakeSettings%" echo       "installRoot": "!INSTALL_ROOT:\=\\!\\${name}",
+    >>"%CMakeSettings%" echo       "cmakeToolchain": "!MIXXX_VCPKG_ROOT:\=\\!\\scripts\\buildsystems\\vcpkg.cmake",
+    REM <platform>-<compiler>-<architecture>
+    >>"%CMakeSettings%" echo       "intelliSenseMode": "windows-msvc-!PLATFORM!",
+    >>"%CMakeSettings%" echo       "variables": [
     SET variableElementTermination=,
-    CALL :AddCMakeVar2CMakeSettings_JSON "X_VCPKG_APPLOCAL_DEPS_INSTALL"      "BOOL"   "True"
-    CALL :AddCMakeVar2CMakeSettings_JSON "VCPKG_TARGET_TRIPLET"               "STRING" "x64-windows"
+    CALL :AddCMakeVar2CMakeSettings_JSON "MIXXX_VCPKG_ROOT"                   "STRING"   "!MIXXX_VCPKG_ROOT:\=\\!"
+    CALL :AddCMakeVar2CMakeSettings_JSON "BUILDENV_BASEPATH"                  "STRING"   "!BUILDENV_BASEPATH:\=\\!"
+    CALL :AddCMakeVar2CMakeSettings_JSON "BUILDENV_URL"                       "STRING"   "!BUILDENV_URL!"
+    CALL :AddCMakeVar2CMakeSettings_JSON "BUILDENV_SHA256"                    "STRING"   "!BUILDENV_SHA256:\=\\!"
     CALL :AddCMakeVar2CMakeSettings_JSON "BATTERY"                            "BOOL"   "True"
     CALL :AddCMakeVar2CMakeSettings_JSON "BROADCAST"                          "BOOL"   "True"
-    CALL :AddCMakeVar2CMakeSettings_JSON "BULK"                               "BOOL"   "False"
+    CALL :AddCMakeVar2CMakeSettings_JSON "BULK"                               "BOOL"   "True"
     CALL :AddCMakeVar2CMakeSettings_JSON "CMAKE_EXPORT_COMPILE_COMMANDS"      "BOOL"   "True"
     REM Replace all \ by \\ in CMAKE_PREFIX_PATH
-    CALL :AddCMakeVar2CMakeSettings_JSON "CMAKE_PREFIX_PATH"                  "STRING"   "!CMAKE_PREFIX_PATH:\=\\!"
+    REM CALL :AddCMakeVar2CMakeSettings_JSON "CMAKE_PREFIX_PATH"                  "STRING"   "!CMAKE_PREFIX_PATH:\=\\!"
     CALL :AddCMakeVar2CMakeSettings_JSON "DEBUG_ASSERTIONS_FATAL"             "BOOL"   "True"
-    CALL :AddCMakeVar2CMakeSettings_JSON "FFMPEG"                             "BOOL"   "False"
+    CALL :AddCMakeVar2CMakeSettings_JSON "FFMPEG"                             "BOOL"   "True"
     CALL :AddCMakeVar2CMakeSettings_JSON "HID"                                "BOOL"   "True"
     CALL :AddCMakeVar2CMakeSettings_JSON "HSS1394"                            "BOOL"   "True"
     CALL :AddCMakeVar2CMakeSettings_JSON "KEYFINDER"                          "BOOL"   "False"
@@ -194,19 +235,20 @@ REM Generate CMakeSettings.json which is read by MS Visual Studio to determine t
     CALL :AddCMakeVar2CMakeSettings_JSON "OPTIMIZE"                           "STRING" "%1"
     CALL :AddCMakeVar2CMakeSettings_JSON "QTKEYCHAIN"                         "BOOL"   "True"
     CALL :AddCMakeVar2CMakeSettings_JSON "STATIC_DEPS"                        "BOOL"   "False"
+    CALL :AddCMakeVar2CMakeSettings_JSON "VCPKG_TARGET_TRIPLET"               "STRING"  "!VCPKG_TARGET_TRIPLET!"
     CALL :AddCMakeVar2CMakeSettings_JSON "VINYLCONTROL"                       "BOOL"   "True"
     SET variableElementTermination=
     CALL :AddCMakeVar2CMakeSettings_JSON "WAVPACK"                            "BOOL"   "True"
-    >>%CMakeSettings% echo       ]
-    >>%CMakeSettings% echo     }!configElementTermination!
+    >>"%CMakeSettings%" echo       ]
+    >>"%CMakeSettings%" echo     }!configElementTermination!
   GOTO :EOF
 
 :AddCMakeVar2CMakeSettings_JSON <varname> <vartype> <value>
-    >>%CMakeSettings% echo         {
-    >>%CMakeSettings% echo           "name": %1,
-    >>%CMakeSettings% echo           "value": %3,
-    >>%CMakeSettings% echo           "type": %2
-    >>%CMakeSettings% echo         }!variableElementTermination!
+    >>"%CMakeSettings%" echo         {
+    >>"%CMakeSettings%" echo           "name": %1,
+    >>"%CMakeSettings%" echo           "value": %3,
+    >>"%CMakeSettings%" echo           "type": %2
+    >>"%CMakeSettings%" echo         }!variableElementTermination!
   GOTO :EOF
 
 :SETANSICONSOLE

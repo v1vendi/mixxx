@@ -1,18 +1,29 @@
 #pragma once
 
-#include <qglobal.h>
+#include <QtGlobal>
 
 QT_FORWARD_DECLARE_CLASS(QDomNode)
 QT_FORWARD_DECLARE_CLASS(QPaintEvent)
 QT_FORWARD_DECLARE_CLASS(QPainter)
+
+namespace rendergraph {
+class Node;
+}
 
 class SkinContext;
 class WaveformWidgetRenderer;
 
 class WaveformRendererAbstract {
   public:
+    /// The type of cursor for which the waveform is rendered
+    ///  Play: the play cursor is the area of focus for the renderer
+    ///  Slip: the slip cursor is the area of focus for the renderer
+    enum PositionSource {
+        Play,
+        Slip
+    };
     explicit WaveformRendererAbstract(
-            WaveformWidgetRenderer* waveformWidgetRenderer);
+            WaveformWidgetRenderer* pWaveformWidgetRenderer);
     virtual ~WaveformRendererAbstract();
 
     virtual bool init() {return true; }
@@ -21,6 +32,8 @@ class WaveformRendererAbstract {
 
     virtual void onResize() {}
     virtual void onSetTrack() {}
+    virtual void update() {
+    }
 
   protected:
     bool isDirty() const {
@@ -37,7 +50,8 @@ class WaveformRendererAbstract {
         m_scaleFactor = scaleFactor;
     }
 
-    WaveformWidgetRenderer* m_waveformRenderer;
+    WaveformWidgetRenderer* m_pWaveformRenderer;
+    float m_lastPlayMarkerPos;
 
   private:
 

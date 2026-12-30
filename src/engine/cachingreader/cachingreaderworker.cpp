@@ -1,33 +1,37 @@
 #include "engine/cachingreader/cachingreaderworker.h"
 
-#include <QFileInfo>
+#include <QAtomicInt>
 #include <QMutexLocker>
 #include <QtDebug>
 
-#include "control/controlobject.h"
+#include "analyzer/analyzersilence.h"
 #include "moc_cachingreaderworker.cpp"
 #include "sources/soundsourceproxy.h"
 #include "track/track.h"
-#include "util/compatibility.h"
 #include "util/event.h"
+#include "util/fifo.h"
 #include "util/logger.h"
+#include "util/span.h"
 
 namespace {
 
 mixxx::Logger kLogger("CachingReaderWorker");
+
+// we need the last silence frame and the first sound frame
+constexpr SINT kNumSoundFrameToVerify = 2;
 
 } // anonymous namespace
 
 CachingReaderWorker::CachingReaderWorker(
         const QString& group,
         FIFO<CachingReaderChunkReadRequest>* pChunkReadRequestFIFO,
-        FIFO<ReaderStatusUpdate>* pReaderStatusFIFO)
+        FIFO<ReaderStatusUpdate>* pReaderStatusFIFO,
+        mixxx::audio::ChannelCount maxSupportedChannel)
         : m_group(group),
           m_tag(QString("CachingReaderWorker %1").arg(m_group)),
           m_pChunkReadRequestFIFO(pChunkReadRequestFIFO),
           m_pReaderStatusFIFO(pReaderStatusFIFO),
-          m_newTrackAvailable(false),
-          m_stop(0) {
+          m_maxSupportedChannel(maxSupportedChannel) {
 }
 
 ReaderStatusUpdate CachingReaderWorker::processReadRequest(
@@ -70,41 +74,83 @@ ReaderStatusUpdate CachingReaderWorker::processReadRequest(
         }
     }
 
+    if (status == CHUNK_READ_SUCCESS) {
+        // This call here assumes that the caching reader will read the first sound cue at
+        // one of the first chunks. The check serves as a sanity check to ensure that the
+        // sample data has not changed since it has ben analyzed. This could happen because
+        // of a change in actual audio data or because the file was decoded using a different
+        // decoder
+        // This is part of a first prove of concept and needs to be replaces with a different
+        // solution which is still under discussion. This might be also extended
+        // to further checks whether a automatic offset adjustment is possible or a the
+        // sample position metadata shall be treated as outdated.
+        // Failures of the sanity check only result in an entry into the log at the moment.
+        verifyFirstSound(pChunk, m_pAudioSource->getSignalInfo().getChannelCount());
+    }
+
     ReaderStatusUpdate result;
     result.init(status, pChunk, m_pAudioSource ? m_pAudioSource->frameIndexRange() : mixxx::IndexRange());
     return result;
 }
 
 // WARNING: Always called from a different thread (GUI)
+#ifdef __STEM__
+void CachingReaderWorker::newTrack(TrackPointer pTrack, mixxx::StemChannelSelection stemMask) {
+#else
 void CachingReaderWorker::newTrack(TrackPointer pTrack) {
+#endif
     {
-        QMutexLocker locker(&m_newTrackMutex);
+        const auto locker = QMutexLocker(&m_newTrackMutex);
+#ifdef __STEM__
+        m_pNewTrack = NewTrackRequest{
+                pTrack,
+                stemMask};
+#else
         m_pNewTrack = pTrack;
-        m_newTrackAvailable = true;
+#endif
+        m_newTrackAvailable.storeRelease(1);
     }
     workReady();
 }
 
 void CachingReaderWorker::run() {
-    unsigned static id = 0; //the id of this thread, for debugging purposes
-    QThread::currentThread()->setObjectName(QString("CachingReaderWorker %1").arg(++id));
+    // the id of this thread, for debugging purposes
+    static auto lastId = QAtomicInt(0);
+    const auto id = lastId.fetchAndAddRelaxed(1) + 1;
+    QThread::currentThread()->setObjectName(
+            QStringLiteral("CachingReaderWorker ") + QString::number(id));
 
     Event::start(m_tag);
-    while (!atomicLoadAcquire(m_stop)) {
+    while (!m_stop.loadAcquire()) {
         // Request is initialized by reading from FIFO
         CachingReaderChunkReadRequest request;
-        if (m_newTrackAvailable) {
+        if (m_newTrackAvailable.loadAcquire()) {
+#ifdef __STEM__
+            NewTrackRequest pLoadTrack;
+#else
             TrackPointer pLoadTrack;
+#endif
             { // locking scope
-                QMutexLocker locker(&m_newTrackMutex);
+                const auto locker = QMutexLocker(&m_newTrackMutex);
                 pLoadTrack = m_pNewTrack;
-                m_pNewTrack.reset();
-                m_newTrackAvailable = false;
+                m_newTrackAvailable.storeRelease(0);
             } // implicitly unlocks the mutex
-            loadTrack(pLoadTrack);
+#ifdef __STEM__
+            if (pLoadTrack.track) {
+                // in this case the engine is still running with the old track
+                loadTrack(pLoadTrack.track, pLoadTrack.stemMask);
+#else
+            if (pLoadTrack) {
+                // in this case the engine is still running with the old track
+                loadTrack(pLoadTrack);
+#endif
+            } else {
+                // here, the engine is already stopped
+                unloadTrack();
+            }
         } else if (m_pChunkReadRequestFIFO->read(&request, 1) == 1) {
             // Read the requested chunk and send the result
-            const ReaderStatusUpdate update(processReadRequest(request));
+            const ReaderStatusUpdate update = processReadRequest(request);
             m_pReaderStatusFIFO->writeBlocking(&update, 1);
         } else {
             Event::end(m_tag);
@@ -114,26 +160,46 @@ void CachingReaderWorker::run() {
     }
 }
 
-void CachingReaderWorker::loadTrack(const TrackPointer& pTrack) {
-    // Discard all pending read requests
+void CachingReaderWorker::discardAllPendingRequests() {
     CachingReaderChunkReadRequest request;
     while (m_pChunkReadRequestFIFO->read(&request, 1) == 1) {
         const auto update = ReaderStatusUpdate::readDiscarded(request.chunk);
         m_pReaderStatusFIFO->writeBlocking(&update, 1);
     }
+}
 
-    // Unload the track
-    m_pAudioSource.reset(); // Close open file handles
+void CachingReaderWorker::closeAudioSource() {
+    discardAllPendingRequests();
 
-    if (!pTrack) {
-        // If no new track is available then we are done
-        const auto update = ReaderStatusUpdate::trackUnloaded();
-        m_pReaderStatusFIFO->writeBlocking(&update, 1);
-        return;
+    if (m_pAudioSource) {
+        // Closes open file handles of the old track.
+        m_pAudioSource->close();
+        m_pAudioSource.reset();
     }
 
-    // Emit that a new track is loading, stops the current track
+    // This function has to be called with the engine stopped only
+    // to avoid collecting new requests for the old track
+    DEBUG_ASSERT(!m_pChunkReadRequestFIFO->readAvailable());
+}
+
+void CachingReaderWorker::unloadTrack() {
+    closeAudioSource();
+
+    const auto update = ReaderStatusUpdate::trackUnloaded();
+    m_pReaderStatusFIFO->writeBlocking(&update, 1);
+}
+
+#ifdef __STEM__
+void CachingReaderWorker::loadTrack(
+        const TrackPointer& pTrack, mixxx::StemChannelSelection stemMask) {
+#else
+void CachingReaderWorker::loadTrack(const TrackPointer& pTrack) {
+#endif
+    // This emit is directly connected and returns synchronized
+    // after the engine has been stopped.
     emit trackLoading();
+
+    closeAudioSource();
 
     if (!pTrack->getFileInfo().checkFileExists()) {
         kLogger.warning()
@@ -149,7 +215,10 @@ void CachingReaderWorker::loadTrack(const TrackPointer& pTrack) {
     }
 
     mixxx::AudioSource::OpenParams config;
-    config.setChannelCount(CachingReaderChunk::kChannels);
+    config.setChannelCount(m_maxSupportedChannel);
+#ifdef __STEM__
+    config.setStemMask(stemMask);
+#endif
     m_pAudioSource = SoundSourceProxy(pTrack).openAudioSource(config);
     if (!m_pAudioSource) {
         kLogger.warning()
@@ -161,6 +230,26 @@ void CachingReaderWorker::loadTrack(const TrackPointer& pTrack) {
         emit trackLoadFailed(pTrack,
                 tr("The file '%1' could not be loaded.")
                         .arg(QDir::toNativeSeparators(pTrack->getLocation())));
+        return;
+    }
+
+    // It is critical that the audio source doesn't contain more channels than
+    // requested as this could lead to overflow when reading chunks
+    VERIFY_OR_DEBUG_ASSERT(m_pAudioSource->getSignalInfo().getChannelCount() >=
+                    mixxx::audio::ChannelCount::mono() &&
+            m_pAudioSource->getSignalInfo().getChannelCount() <=
+                    m_maxSupportedChannel) {
+        // Cache the channel count before we reset the AudioSourcePointer
+        const int chCount = static_cast<int>(m_pAudioSource->getSignalInfo().getChannelCount());
+        m_pAudioSource.reset(); // Close open file handles
+        const auto update = ReaderStatusUpdate::trackUnloaded();
+        m_pReaderStatusFIFO->writeBlocking(&update, 1);
+        emit trackLoadFailed(pTrack,
+                tr("The file '%1' could not be loaded because it contains %2 "
+                   "channels, and only 1 to %3 are supported.")
+                        .arg(QDir::toNativeSeparators(pTrack->getLocation()),
+                                QString::number(chCount),
+                                QString::number(m_maxSupportedChannel)));
         return;
     }
 
@@ -195,17 +284,70 @@ void CachingReaderWorker::loadTrack(const TrackPointer& pTrack) {
     m_pReaderStatusFIFO->writeBlocking(&update, 1);
 
     // Emit that the track is loaded.
-    const SINT sampleCount =
-            CachingReaderChunk::frames2samples(
-                    m_pAudioSource->frameLength());
+
+    // This code is a workaround until we have found a better solution to
+    // verify and correct offsets.
+    CuePointer pN60dBSound =
+            pTrack->findCueByType(mixxx::CueType::N60dBSound);
+    if (pN60dBSound) {
+        m_firstSoundFrameToVerify = pN60dBSound->getPosition();
+    }
+
+    // The engine must not request any chunks before receiving the
+    // trackLoaded() signal
+    DEBUG_ASSERT(!m_pChunkReadRequestFIFO->readAvailable());
+
     emit trackLoaded(
             pTrack,
             m_pAudioSource->getSignalInfo().getSampleRate(),
-            sampleCount);
+            m_pAudioSource->getSignalInfo().getChannelCount(),
+            mixxx::audio::FramePos(m_pAudioSource->frameLength()));
 }
 
 void CachingReaderWorker::quitWait() {
     m_stop = 1;
     m_semaRun.release();
     wait();
+}
+
+void CachingReaderWorker::verifyFirstSound(const CachingReaderChunk* pChunk,
+        mixxx::audio::ChannelCount channelCount) {
+    if (!m_firstSoundFrameToVerify.isValid()) {
+        return;
+    }
+
+    const int firstSoundIndex =
+            CachingReaderChunk::indexForFrame(static_cast<SINT>(
+                    m_firstSoundFrameToVerify.toLowerFrameBoundary()
+                            .value()));
+    if (pChunk->getIndex() == firstSoundIndex) {
+        auto sampleBuffer = mixxx::SampleBuffer(
+                kNumSoundFrameToVerify * channelCount);
+        // We read two frames, the last silence frame and the first non-silence frame from
+        // m_firstSoundFrameToVerify. end points to one position after them.
+        sampleBuffer.clear(); // we need to clear the buffer, for the case the
+                              // very first sample is the first sound.
+        SINT end = static_cast<SINT>(m_firstSoundFrameToVerify.toLowerFrameBoundary().value()) + 1;
+        mixxx::IndexRange probeFrameIndexRange =
+                mixxx::IndexRange::between(end - kNumSoundFrameToVerify, end);
+        mixxx::IndexRange bufferedFrameIndexRange =
+                pChunk->readBufferedSampleFrames(
+                        sampleBuffer.data(), channelCount, probeFrameIndexRange);
+        VERIFY_OR_DEBUG_ASSERT(bufferedFrameIndexRange.end() == probeFrameIndexRange.end()) {
+            qWarning() << "skipping verifyFirstSound()";
+            return;
+        }
+        if (AnalyzerSilence::verifyFirstSound(sampleBuffer.span(),
+                    mixxx::audio::FramePos(1),
+                    channelCount)) {
+            qDebug() << "First sound found at the previously stored position";
+        } else {
+            // This can happen in case of track edits or replacements, changed
+            // encoders or encoding issues.
+            qWarning() << "First sound has been moved! The beatgrid and "
+                          "other annotations are no longer valid"
+                       << m_pAudioSource->getUrlString();
+        }
+        m_firstSoundFrameToVerify = mixxx::audio::FramePos();
+    }
 }

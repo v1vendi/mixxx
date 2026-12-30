@@ -37,23 +37,26 @@ VestaxVCI400.ModeEnum = {
  * Called when the MIDI device is opened for set up
  */
 VestaxVCI400.init = function (id) {
-   engine.setValue("[Master]", "num_decks", 4);
-   //Initialize controls and their default values here
-   VestaxVCI400.Decks.A.init();
-   VestaxVCI400.Decks.B.init();
-   VestaxVCI400.Decks.C.init();
-   VestaxVCI400.Decks.D.init();
+    engine.setValue("[App]", "num_decks", 4);
+    if (engine.getValue("[App]", "num_samplers") < 8) {
+        engine.setValue("[App]", "num_samplers", 8);
+    }
+    //Initialize controls and their default values here
+    VestaxVCI400.Decks.A.init();
+    VestaxVCI400.Decks.B.init();
+    VestaxVCI400.Decks.C.init();
+    VestaxVCI400.Decks.D.init();
 
-   //Connect vu meters
-   // No need if using the sound card
-   engine.connectControl("[Master]","VuMeterL", "VestaxVCI400.onMasterVuMeterLChanged");
-   engine.connectControl("[Master]","VuMeterR", "VestaxVCI400.onMasterVuMeterRChanged");
+    //Connect vu meters
+    // No need if using the sound card
+    engine.connectControl("[Main]", "vu_meter_left", "VestaxVCI400.onMasterVuMeterLChanged");
+    engine.connectControl("[Main]", "vu_meter_right", "VestaxVCI400.onMasterVuMeterRChanged");
 
-   //Reset VU meters
-   if (VestaxVCI400.enableMasterVu) {
-       midi.sendShortMsg("0xbe", 43, 0);
-       midi.sendShortMsg("0xbe", 44, 0);
-   }
+    //Reset VU meters
+    if (VestaxVCI400.enableMasterVu) {
+        midi.sendShortMsg(0xbe, 43, 0);
+        midi.sendShortMsg(0xbe, 44, 0);
+    }
 };
 
 /*
@@ -73,8 +76,8 @@ VestaxVCI400.shutdown = function () {
 
     //Reset VU meters
     if (VestaxVCI400.enableMasterVu) {
-        midi.sendShortMsg("0xbe", 43, 0);
-        midi.sendShortMsg("0xbe", 44, 0);
+        midi.sendShortMsg(0xbe, 43, 0);
+        midi.sendShortMsg(0xbe, 44, 0);
     }
 };
 
@@ -84,13 +87,13 @@ VestaxVCI400.shiftActivate = function (channel, control, value, status, group) {
 
 VestaxVCI400.onMasterVuMeterLChanged = function(value){
     if (!VestaxVCI400.enableMasterVu) { return; }
-    var normalizedVal = parseInt(value*127);
-    midi.sendShortMsg("0xbe", 43, normalizedVal);
+    const normalizedVal = parseInt(value * 127, 10);
+    midi.sendShortMsg(0xbe, 43, normalizedVal);
 }
 VestaxVCI400.onMasterVuMeterRChanged = function(value){
     if (!VestaxVCI400.enableMasterVu) { return; }
-    var normailizedVal = parseInt(value*127);
-    midi.sendShortMsg("0xbe", 44, normailizedVal);
+    const normailizedVal = parseInt(value * 127, 10);
+    midi.sendShortMsg(0xbe, 44, normailizedVal);
 }
 
 /*
@@ -285,10 +288,10 @@ VestaxVCI400.Deck.prototype.onDynamicButtonPressed = function(button, buttonNumb
  * The deck VU meters
  */
 VestaxVCI400.Deck.prototype.onVuMeterChanged = function(value, group, key) {
-    var normalizedVal = parseInt(value*127);
-    var deckNumber = parseInt(group.substring(8,9));
-    var midiNo = deckNumber + 1;
-    var statusByte = "0xb".concat(midiNo.toString());
+    const normalizedVal = parseInt(value*127, 10);
+    const deckNumber = parseInt(group.substring(8, 9), 10);
+    const midiNo = deckNumber + 1;
+    const statusByte = 0xb0 + midiNo;
     midi.sendShortMsg(statusByte, 17, normalizedVal);
 };
 
@@ -457,7 +460,7 @@ VestaxVCI400.Deck.prototype.clearLights = function() {
 VestaxVCI400.Deck.prototype.init = function() {
     this.clearLights();
     //Connect controls
-    engine.connectControl(this.group,"VuMeter", "VestaxVCI400.Decks."+this.deckIdentifier+".onVuMeterChanged");
+    engine.connectControl(this.group,"vu_meter", "VestaxVCI400.Decks."+this.deckIdentifier+".onVuMeterChanged");
 
     engine.connectControl(this.group,"hotcue_1_enabled", "VestaxVCI400.Decks."+this.deckIdentifier+".onHotCue1Changed");
     engine.connectControl(this.group,"hotcue_2_enabled", "VestaxVCI400.Decks."+this.deckIdentifier+".onHotCue2Changed");
@@ -578,20 +581,19 @@ VestaxVCI400.deckSwitch = function (channel, control, value, status, group) {
 };
 
 VestaxVCI400.setToggleLights = function (group) {
-    var chan;
-
     if (!VestaxVCI400.GetDeck(group).isActive) {
         return;
     }
 
+    let chan;
     if (group == "[Channel1]" || group == "[Channel3]") {
-        chan = "0x9C";
+        chan = 0x9C;
     } else {
-        chan = "0x9D";
+        chan = 0x9D;
     }
 
-    midi.sendShortMsg(chan, "0x03", engine.getValue(group, "quantize") > 0.5 ? 0x7F : 0);
-    midi.sendShortMsg(chan, "0x04", engine.getValue(group, "keylock") > 0.5 ? 0x7F : 0);
+    midi.sendShortMsg(chan, 0x03, engine.getValue(group, "quantize") > 0.5 ? 0x7F : 0);
+    midi.sendShortMsg(chan, 0x04, engine.getValue(group, "keylock") > 0.5 ? 0x7F : 0);
 }
 
 VestaxVCI400.wheelTouch = function (channel, control, value, status, group) {
@@ -621,7 +623,7 @@ VestaxVCI400.Deck.prototype.onWheelTouch = function(value) {
             this.finishWheelTouch();
         } else {
             this.wheelTouchInertiaTimer = engine.beginTimer(
-                    inertiaTime, "VestaxVCI400.Decks." + this.deckIdentifier + ".finishWheelTouch()", true);
+                    inertiaTime, () => { VestaxVCI400.Decks[this.deckIdentifier].finishWheelTouch(); }, true);
         }
     }
 };
@@ -631,7 +633,7 @@ VestaxVCI400.Deck.prototype.finishWheelTouch = function() {
     if (this.vinylActive) {
         // Vinyl button still being pressed, don't disable scratch mode yet.
         this.wheelTouchInertiaTimer = engine.beginTimer(
-                100, "VestaxVCI400.Decks." + this.deckIdentifier + ".finishWheelTouch()", true);
+                100, () => { VestaxVCI400.Decks[this.deckIdentifier].finishWheelTouch(); }, true);
         return;
     }
     var play = engine.getValue(this.group, "play");
@@ -648,7 +650,7 @@ VestaxVCI400.Deck.prototype.finishWheelTouch = function() {
         } else {
             // Check again soon.
             this.wheelTouchInertiaTimer = engine.beginTimer(
-                    100, "VestaxVCI400.Decks." + this.deckIdentifier + ".finishWheelTouch()", true);
+                    100, () => { VestaxVCI400.Decks[this.deckIdentifier].finishWheelTouch(); }, true);
         }
     }
 };

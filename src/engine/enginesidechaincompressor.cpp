@@ -1,8 +1,10 @@
-#include <QtDebug>
-
 #include "engine/enginesidechaincompressor.h"
 
-EngineSideChainCompressor::EngineSideChainCompressor(const QString& group)
+#include <QtDebug>
+
+#include "util/assert.h"
+
+EngineSideChainCompressor::EngineSideChainCompressor(const QString&)
         : m_compressRatio(1.0),
           m_bAboveThreshold(false),
           m_threshold(1.0),
@@ -11,7 +13,6 @@ EngineSideChainCompressor::EngineSideChainCompressor(const QString& group)
           m_decayTime(0),
           m_attackPerFrame(0.0),
           m_decayPerFrame(0.0) {
-    Q_UNUSED(group);
 }
 
 void EngineSideChainCompressor::calculateRates() {
@@ -42,9 +43,9 @@ void EngineSideChainCompressor::setAboveThreshold(bool value) {
     m_bAboveThreshold = value;
 }
 
-void EngineSideChainCompressor::processKey(const CSAMPLE* pIn, const int iBufferSize) {
+void EngineSideChainCompressor::processKey(const CSAMPLE* pIn, const std::size_t bufferSize) {
     m_bAboveThreshold = false;
-    for (int i = 0; i + 1 < iBufferSize; i += 2) {
+    for (std::size_t i = 0; i + 1 < bufferSize; i += 2) {
         CSAMPLE val = (pIn[i] + pIn[i + 1]) / 2;
         if (val > m_threshold) {
             m_bAboveThreshold = true;

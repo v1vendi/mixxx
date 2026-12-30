@@ -9,7 +9,7 @@ namespace {
 
 const Logger kLogger("AudioSourceStereoProxy");
 
-constexpr audio::ChannelCount kChannelCount = audio::ChannelCount(2);
+constexpr audio::ChannelCount kChannelCount = audio::ChannelCount::stereo();
 
 audio::SignalInfo proxySignalInfo(
         const audio::SignalInfo& signalInfo) {
@@ -119,7 +119,7 @@ ReadableSampleFrames AudioSourceStereoProxy::readSampleFramesClamped(
                 readableSampleFrames.readableData(),
                 readableSampleFrames.frameLength());
     } else {
-        SampleUtil::copyMultiToStereo(
+        SampleUtil::copyOneStereoFromMulti(
                 writableSlice.data(),
                 readableSampleFrames.readableData(),
                 readableSampleFrames.frameLength(),

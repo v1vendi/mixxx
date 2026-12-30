@@ -9,15 +9,15 @@
 
 QtVSyncTestRenderer::QtVSyncTestRenderer(
         WaveformWidgetRenderer* waveformWidgetRenderer)
-    : WaveformRendererSignalBase(waveformWidgetRenderer),
-      m_drawcount(0) {
+        : WaveformRendererSignalBase(waveformWidgetRenderer,
+                  ::WaveformRendererSignalBase::Option::None),
+          m_drawcount(0) {
 }
 
 QtVSyncTestRenderer::~QtVSyncTestRenderer() {
 }
 
-void QtVSyncTestRenderer::onSetup(const QDomNode& node) {
-    Q_UNUSED(node);
+void QtVSyncTestRenderer::onSetup(const QDomNode&) {
 }
 
 inline void setPoint(QPointF& point, qreal x, qreal y) {
@@ -33,22 +33,17 @@ void QtVSyncTestRenderer::draw(QPainter* pPainter, QPaintEvent* /*event*/) {
 
     timer.start();
 
-    TrackPointer pTrack = m_waveformRenderer->getTrackInfo();
-    if (!pTrack) {
+    ConstWaveformPointer pWaveform = m_pWaveformRenderer->getWaveform();
+    if (pWaveform.isNull()) {
         return;
     }
 
-    ConstWaveformPointer waveform = pTrack->getWaveform();
-    if (waveform.isNull()) {
-        return;
-    }
-
-    const int dataSize = waveform->getDataSize();
+    const int dataSize = pWaveform->getDataSize();
     if (dataSize <= 1) {
         return;
     }
 
-    const WaveformData* data = waveform->data();
+    const WaveformData* data = pWaveform->data();
     if (data == nullptr) {
         return;
     }
@@ -64,6 +59,5 @@ void QtVSyncTestRenderer::draw(QPainter* pPainter, QPaintEvent* /*event*/) {
 
     pPainter->setBrush(brush);
 
-    pPainter->drawRect(0, 0, m_waveformRenderer->getWidth(),
-            m_waveformRenderer->getHeight());
+    pPainter->drawRect(0, 0, m_pWaveformRenderer->getWidth(), m_pWaveformRenderer->getHeight());
 }

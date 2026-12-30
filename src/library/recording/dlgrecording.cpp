@@ -1,15 +1,12 @@
 #include "library/recording/dlgrecording.h"
 
-#include <QDesktopServices>
-
-#include "control/controlobject.h"
-#include "library/trackcollectionmanager.h"
+#include "controllers/keyboard/keyboardeventfilter.h"
+#include "library/library.h"
 #include "moc_dlgrecording.cpp"
+#include "recording/recordingmanager.h"
 #include "util/assert.h"
 #include "widget/wlibrary.h"
-#include "widget/wskincolor.h"
 #include "widget/wtracktableview.h"
-#include "widget/wwidget.h"
 
 DlgRecording::DlgRecording(
         WLibrary* parent,
@@ -19,15 +16,15 @@ DlgRecording::DlgRecording(
         KeyboardEventFilter* pKeyboard)
         : QWidget(parent),
           m_pConfig(pConfig),
-          m_pTrackTableView(
-                  new WTrackTableView(
-                          this,
-                          pConfig,
-                          pLibrary,
-                          parent->getTrackTableBackgroundColorOpacity(),
-                          true)),
-          m_browseModel(this, pLibrary->trackCollectionManager(), pRecordingManager),
-          m_proxyModel(&m_browseModel),
+          m_pTrackTableView(new WTrackTableView(this,
+                  pConfig,
+                  pLibrary,
+                  parent->getTrackTableBackgroundColorOpacity())),
+          m_browseModel(this,
+                  pLibrary->trackCollectionManager(),
+                  pRecordingManager,
+                  "mixxx.db.model.recording"),
+          m_proxyModel(&m_browseModel, true),
           m_bytesRecordedStr("--"),
           m_durationRecordedStr("--:--"),
           m_pRecordingManager(pRecordingManager) {
@@ -69,6 +66,10 @@ DlgRecording::DlgRecording(
             &RecordingManager::durationRecorded,
             this,
             &DlgRecording::slotDurationRecorded);
+    connect(&m_browseModel,
+            &BrowseTableModel::restoreModelState,
+            m_pTrackTableView,
+            &WTrackTableView::restoreCurrentViewState);
 
     QBoxLayout* box = qobject_cast<QBoxLayout*>(layout());
     VERIFY_OR_DEBUG_ASSERT(box) { //Assumes the form layout is a QVBox/QHBoxLayout!
@@ -78,12 +79,10 @@ DlgRecording::DlgRecording(
         box->insertWidget(1, m_pTrackTableView);
     }
 
-    m_recordingDir = m_pRecordingManager->getRecordingDir();
-
     m_proxyModel.setFilterCaseSensitivity(Qt::CaseInsensitive);
     m_proxyModel.setSortCaseSensitivity(Qt::CaseInsensitive);
 
-    m_browseModel.setPath(mixxx::FileAccess(mixxx::FileInfo(m_recordingDir)));
+    refreshBrowseModel();
     m_pTrackTableView->loadTrackModel(&m_proxyModel);
 
     connect(pushButtonRecording,
@@ -101,19 +100,25 @@ DlgRecording::DlgRecording(
 }
 
 DlgRecording::~DlgRecording() {
-}
+    qDebug() << "~DlgRecording()";
 
-void DlgRecording::onShow() {
-    m_recordingDir = m_pRecordingManager->getRecordingDir();
-    m_browseModel.setPath(mixxx::FileAccess(mixxx::FileInfo(m_recordingDir)));
+    // Delete m_pTrackTableView before the table models. This is because the
+    // table view saves the header state using the model in its destructor.
+    delete m_pTrackTableView;
 }
 
 bool DlgRecording::hasFocus() const {
     return m_pTrackTableView->hasFocus();
 }
 
+void DlgRecording::setFocus() {
+    m_pTrackTableView->setFocus();
+}
+
 void DlgRecording::refreshBrowseModel() {
-    m_browseModel.setPath(mixxx::FileAccess(mixxx::FileInfo(m_recordingDir)));
+    saveCurrentViewState();
+    QString recordingDir = m_pRecordingManager->getRecordingDir();
+    m_browseModel.setPath(mixxx::FileAccess(mixxx::FileInfo(recordingDir)));
 }
 
 void DlgRecording::onSearch(const QString& text) {
@@ -124,32 +129,7 @@ void DlgRecording::slotRestoreSearch() {
     emit restoreSearch(currentSearch());
 }
 
-void DlgRecording::loadSelectedTrack() {
-    m_pTrackTableView->loadSelectedTrack();
-}
-
-void DlgRecording::slotAddToAutoDJBottom() {
-    m_pTrackTableView->slotAddToAutoDJBottom();
-}
-
-void DlgRecording::slotAddToAutoDJTop() {
-    m_pTrackTableView->slotAddToAutoDJTop();
-}
-
-void DlgRecording::slotAddToAutoDJReplace() {
-    m_pTrackTableView->slotAddToAutoDJReplace();
-}
-
-void DlgRecording::loadSelectedTrackToGroup(const QString& group, bool play) {
-    m_pTrackTableView->loadSelectedTrackToGroup(group, play);
-}
-
-void DlgRecording::moveSelection(int delta) {
-    m_pTrackTableView->moveSelection(delta);
-}
-
-void DlgRecording::slotRecButtonClicked(bool toggle) {
-    Q_UNUSED(toggle);
+void DlgRecording::slotRecButtonClicked(bool) {
     m_pRecordingManager->slotToggleRecording(1);
 }
 
@@ -168,13 +148,13 @@ void DlgRecording::slotRecordingStateChanged(bool isRecording) {
         labelRecStatistics->hide();
     }
     //This will update the recorded track table view
-    m_browseModel.setPath(mixxx::FileAccess(mixxx::FileInfo(m_recordingDir)));
+    refreshBrowseModel();
 }
 
 // gets number of recorded bytes and update label
 void DlgRecording::slotBytesRecorded(int bytes) {
-    double megabytes = bytes / 1048576.0;
-    m_bytesRecordedStr = QString::number(megabytes,'f',2);
+    m_bytesRecordedStr =
+            QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeSIFormat);
     refreshLabels();
 }
 
@@ -187,9 +167,17 @@ void DlgRecording::slotDurationRecorded(const QString& durationRecorded) {
 // update label besides start/stop button
 void DlgRecording::refreshLabels() {
     QString recFile = m_pRecordingManager->getRecordingFile();
-    QString recData = QString(QStringLiteral("(") + tr("%1 MiB written in %2") +
+    QString recData = QString(QStringLiteral("(") + tr("%1 written in %2") +
             QStringLiteral(")"))
                               .arg(m_bytesRecordedStr, m_durationRecordedStr);
     labelRecFilename->setText(recFile);
     labelRecStatistics->setText(recData);
+}
+
+void DlgRecording::saveCurrentViewState() {
+    m_pTrackTableView->saveCurrentViewState();
+}
+
+bool DlgRecording::restoreCurrentViewState() {
+    return m_pTrackTableView->restoreCurrentViewState();
 }

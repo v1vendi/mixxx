@@ -3,7 +3,6 @@
 #include <QObject>
 #include <QHash>
 #include <QString>
-#include <QSqlDatabase>
 
 #include "library/dao/dao.h"
 #include "util/cache.h"
@@ -17,6 +16,7 @@ class LibraryHashDAO : public DAO {
     void saveDirectoryHash(const QString& dirPath, mixxx::cache_key_t hash);
     void updateDirectoryHash(const QString& dirPath, mixxx::cache_key_t newHash,
                              int dir_deleted);
+    void clearDirectoryHash(const QString& dirPath);
     void markAsExisting(const QString& dirPath);
     void invalidateAllDirectories();
     void markUnverifiedDirectoriesAsDeleted();

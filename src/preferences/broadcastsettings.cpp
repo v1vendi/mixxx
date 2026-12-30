@@ -2,14 +2,13 @@
 
 #include <QDir>
 #include <QFileInfo>
-#include <QFileInfoList>
 #include <QStringList>
 
 #include "broadcast/defs_broadcast.h"
-#include "defs_urls.h"
 #include "moc_broadcastsettings.cpp"
+#include "preferences/broadcastsettingsmodel.h"
 #include "util/logger.h"
-#include "util/memory.h"
+#include "util/make_const_iterator.h"
 
 namespace {
 const char* kProfilesSubfolder = "broadcast_profiles";
@@ -33,7 +32,7 @@ void BroadcastSettings::loadProfiles() {
     }
 
     QStringList nameFilters("*.bcp.xml");
-    QFileInfoList files =
+    const QFileInfoList files =
             profilesFolder.entryInfoList(nameFilters, QDir::Files, QDir::Name);
 
     // If *.bcp.xml files exist in the profiles subfolder, those will be loaded
@@ -68,7 +67,7 @@ void BroadcastSettings::loadProfiles() {
         loadLegacySettings(defaultProfile);
 
         addProfile(defaultProfile);
-        saveProfile(defaultProfile);
+        saveProfile(&*defaultProfile);
     }
 }
 
@@ -97,13 +96,13 @@ bool BroadcastSettings::addProfile(BroadcastProfilePtr profile) {
             &BroadcastProfile::connectionStatusChanged,
             this,
             &BroadcastSettings::onConnectionStatusChanged);
-    m_profiles.insert(profile->getProfileName(), BroadcastProfilePtr(profile));
+    m_profiles.insert(profile->getProfileName(), profile);
 
     emit profileAdded(profile);
     return true;
 }
 
-bool BroadcastSettings::saveProfile(BroadcastProfilePtr profile) {
+bool BroadcastSettings::saveProfile(BroadcastProfile* profile) {
     if (!profile) {
         return false;
     }
@@ -135,20 +134,12 @@ QString BroadcastSettings::filePathForProfile(const QString& profileName) {
     return QDir(getProfilesFolder()).absoluteFilePath(filename);
 }
 
-QString BroadcastSettings::filePathForProfile(BroadcastProfilePtr profile) {
-    if (!profile) {
-        return QString();
-    }
-
-    return filePathForProfile(profile->getProfileName());
+QString BroadcastSettings::filePathForProfile(const BroadcastProfile& profile) {
+    return filePathForProfile(profile.getProfileName());
 }
 
-bool BroadcastSettings::deleteFileForProfile(BroadcastProfilePtr profile) {
-    if (!profile) {
-        return false;
-    }
-
-    QString filename = profile->getLastFilename();
+bool BroadcastSettings::deleteFileForProfile(const BroadcastProfile& profile) {
+    QString filename = profile.getLastFilename();
     if (filename.isEmpty()) {
         // no file was saved, there is no file to delete
         return false;
@@ -168,8 +159,9 @@ QString BroadcastSettings::getProfilesFolder() {
 }
 
 void BroadcastSettings::saveAll() {
-    for (const auto& kv : qAsConst(m_profiles)) {
-        saveProfile(kv);
+    for (const auto& pProfile : std::as_const(m_profiles)) {
+        DEBUG_ASSERT(pProfile);
+        saveProfile(&*pProfile);
     }
     emit profilesChanged();
 }
@@ -184,18 +176,17 @@ void BroadcastSettings::onProfileNameChanged(const QString& oldName, const QStri
         m_profiles.insert(newName, profile);
         emit profileRenamed(oldName, profile);
 
-        deleteFileForProfile(profile);
-        saveProfile(profile);
+        deleteFileForProfile(*profile);
+        saveProfile(&*profile);
     }
 }
 
-void BroadcastSettings::onConnectionStatusChanged(int newStatus) {
-    Q_UNUSED(newStatus);
+void BroadcastSettings::onConnectionStatusChanged(int) {
 }
 
 BroadcastProfilePtr BroadcastSettings::profileAt(int index) {
-    auto it = m_profiles.begin() + index;
-    return it != m_profiles.end() ? it.value() : BroadcastProfilePtr(nullptr);
+    auto it = std::next(m_profiles.begin(), index);
+    return it != m_profiles.end() ? it.value() : nullptr;
 }
 
 QList<BroadcastProfilePtr> BroadcastSettings::profiles() {
@@ -209,14 +200,15 @@ void BroadcastSettings::applyModel(BroadcastSettingsModel* pModel) {
     // TODO(Palakis): lock both lists against modifications while syncing
 
     // Step 1: find profiles to delete from the settings
-    for (auto profileIter = m_profiles.begin(); profileIter != m_profiles.end();) {
+    for (auto profileIter = m_profiles.constBegin(); profileIter != m_profiles.constEnd();) {
         QString profileName = (*profileIter)->getProfileName();
         if (!pModel->getProfileByName(profileName)) {
             // If profile exists in settings but not in the model,
             // remove the profile from the settings
             const auto removedProfile = *profileIter;
-            deleteFileForProfile(removedProfile);
-            profileIter = m_profiles.erase(profileIter);
+            DEBUG_ASSERT(removedProfile);
+            deleteFileForProfile(*removedProfile);
+            profileIter = constErase(&m_profiles, profileIter);
             emit profileRemoved(removedProfile);
         } else {
             ++profileIter;

@@ -2,8 +2,8 @@
 
 #include <QList>
 
-#include "encoder/encoder.h"
-#include "encoder/encodersettings.h"
+#include "encoder/encoderrecordingsettings.h"
+#include "preferences/usersettings.h"
 
 class EncoderFdkAacSettings : public EncoderRecordingSettings {
   public:
@@ -33,4 +33,10 @@ class EncoderFdkAacSettings : public EncoderRecordingSettings {
     QList<int> m_qualList;
     UserSettingsPointer m_pConfig;
     QString m_format;
+
+  protected:
+    // Provide config to base class
+    UserSettingsPointer getConfig() const override {
+        return m_pConfig;
+    }
 };

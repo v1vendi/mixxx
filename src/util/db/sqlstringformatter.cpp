@@ -13,7 +13,7 @@ QString SqlStringFormatter::format(
     VERIFY_OR_DEBUG_ASSERT(pDriver != nullptr) {
         return value; // unformatted
     }
-    QSqlField stringField(QString(), QVariant::String);
+    QSqlField stringField{QString(), QMetaType(QMetaType::QString)};
     stringField.setValue(value);
     return pDriver->formatValue(stringField);
 }

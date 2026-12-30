@@ -1,27 +1,31 @@
 #include "library/dlgtrackinfo.h"
 
-#include <QDesktopServices>
-#include <QStringBuilder>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QStyleFactory>
 #include <QtDebug>
+#include <cmath>
 
+#include "defs_urls.h"
 #include "library/coverartcache.h"
 #include "library/coverartutils.h"
 #include "library/dlgtagfetcher.h"
+#include "library/library_prefs.h"
 #include "library/trackmodel.h"
 #include "moc_dlgtrackinfo.cpp"
 #include "preferences/colorpalettesettings.h"
 #include "sources/soundsourceproxy.h"
-#include "track/beatfactory.h"
 #include "track/beatutils.h"
 #include "track/keyfactory.h"
-#include "track/keyutils.h"
 #include "track/track.h"
-#include "util/color/colorpalette.h"
-#include "util/compatibility.h"
+#include "util/color/color.h"
 #include "util/datetime.h"
 #include "util/desktophelper.h"
 #include "util/duration.h"
+#include "util/parented_ptr.h"
+#include "util/widgethelper.h"
 #include "widget/wcoverartlabel.h"
+#include "widget/wcoverartmenu.h"
 #include "widget/wstarrating.h"
 
 namespace {
@@ -32,32 +36,57 @@ constexpr int kMinBpm = 30;
 // Maximum allowed interval between beats (calculated from kMinBpm).
 const mixxx::Duration kMaxInterval = mixxx::Duration::fromMillis(
         static_cast<qint64>(1000.0 * (60.0 / kMinBpm)));
+const QString kBpmPropertyName = QStringLiteral("bpm");
+
+constexpr double kStandardTuningHz = 440.0;
+constexpr double kCentsPerOctave = 1200.0;
 
 } // namespace
 
 DlgTrackInfo::DlgTrackInfo(
+        UserSettingsPointer pUserSettings,
         const TrackModel* trackModel)
         // No parent because otherwise it inherits the style parent's
         // style which can make it unreadable. Bug #673411
         : QDialog(nullptr),
+          m_pUserSettings(std::move(pUserSettings)),
           m_pTrackModel(trackModel),
           m_tapFilter(this, kFilterLength, kMaxInterval),
-          m_dLastTapedBpm(-1.),
-          m_pWCoverArtLabel(make_parented<WCoverArtLabel>(this)),
-          m_pWStarRating(make_parented<WStarRating>(nullptr, this)) {
+          m_pWCoverArtMenu(make_parented<WCoverArtMenu>(this)),
+          m_pWCoverArtLabel(make_parented<WCoverArtLabel>(this, m_pWCoverArtMenu)),
+          m_pWStarRating(make_parented<WStarRating>(this)),
+          m_pColorPicker(make_parented<WColorPickerAction>(
+                  WColorPicker::Option::AllowNoColor |
+                          // TODO(xxx) remove this once the preferences are themed via QSS
+                          WColorPicker::Option::NoExtStyleSheet,
+                  ColorPaletteSettings(m_pUserSettings).getTrackColorPalette(),
+                  this)),
+          m_widgetSizesFixed(false) {
     init();
-}
-
-DlgTrackInfo::~DlgTrackInfo() {
-    unloadTrack(false);
 }
 
 void DlgTrackInfo::init() {
     setupUi(this);
+    setWindowIcon(QIcon(MIXXX_ICON_PATH));
 
-    coverLayout->setAlignment(Qt::AlignRight | Qt::AlignTop);
-    coverLayout->setSpacing(0);
-    coverLayout->setContentsMargins(0, 0, 0, 0);
+    // Store tag edit widget pointers to allow focusing a specific widgets when
+    // this is opened by double-clicking a WTrackProperty label.
+    // Associate with property strings taken from library/dao/trackdao.h
+    m_propertyWidgets.insert("artist", txtArtist);
+    m_propertyWidgets.insert("title", txtTitle);
+    m_propertyWidgets.insert("titleInfo", txtTitle);
+    m_propertyWidgets.insert("album", txtAlbum);
+    m_propertyWidgets.insert("album_artist", txtAlbumArtist);
+    m_propertyWidgets.insert("composer", txtComposer);
+    m_propertyWidgets.insert("genre", txtGenre);
+    m_propertyWidgets.insert("year", txtYear);
+    m_propertyWidgets.insert(kBpmPropertyName, spinBpm);
+    m_propertyWidgets.insert("tracknumber", txtTrackNumber);
+    m_propertyWidgets.insert("key", txtKey);
+    m_propertyWidgets.insert("grouping", txtGrouping);
+    m_propertyWidgets.insert("comment", txtComment);
+    m_propertyWidgets.insert("color", btnColorPicker);
+
     coverLayout->insertWidget(0, m_pWCoverArtLabel.get());
 
     starsLayout->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -81,6 +110,7 @@ void DlgTrackInfo::init() {
         btnPrev->hide();
     }
 
+    // QDialog buttons
     connect(btnApply,
             &QPushButton::clicked,
             this,
@@ -96,37 +126,47 @@ void DlgTrackInfo::init() {
             this,
             &DlgTrackInfo::slotCancel);
 
-    connect(bpmDouble,
-            &QPushButton::clicked,
-            this,
-            &DlgTrackInfo::slotBpmDouble);
-    connect(bpmHalve,
-            &QPushButton::clicked,
-            this,
-            &DlgTrackInfo::slotBpmHalve);
-    connect(bpmTwoThirds,
-            &QPushButton::clicked,
-            this,
-            &DlgTrackInfo::slotBpmTwoThirds);
-    connect(bpmThreeFourth,
-            &QPushButton::clicked,
-            this,
-            &DlgTrackInfo::slotBpmThreeFourth);
-    connect(bpmFourThirds,
-            &QPushButton::clicked,
-            this,
-            &DlgTrackInfo::slotBpmFourThirds);
-    connect(bpmThreeHalves,
-            &QPushButton::clicked,
-            this,
-            &DlgTrackInfo::slotBpmThreeHalves);
+    // BPM edit buttons
+    connect(bpmHalve, &QPushButton::clicked, this, [this] {
+        slotBpmScale(mixxx::Beats::BpmScale::Halve);
+    });
+    connect(bpmTwoThirds, &QPushButton::clicked, this, [this] {
+        slotBpmScale(mixxx::Beats::BpmScale::TwoThirds);
+    });
+    connect(bpmThreeFourths, &QPushButton::clicked, this, [this] {
+        slotBpmScale(mixxx::Beats::BpmScale::ThreeFourths);
+    });
+    connect(bpmFourFifths, &QPushButton::clicked, this, [this] {
+        slotBpmScale(mixxx::Beats::BpmScale::FourFifths);
+    });
+    connect(bpmFiveFourths, &QPushButton::clicked, this, [this] {
+        slotBpmScale(mixxx::Beats::BpmScale::FiveFourths);
+    });
+    connect(bpmFourThirds, &QPushButton::clicked, this, [this] {
+        slotBpmScale(mixxx::Beats::BpmScale::FourThirds);
+    });
+    connect(bpmThreeHalves, &QPushButton::clicked, this, [this] {
+        slotBpmScale(mixxx::Beats::BpmScale::ThreeHalves);
+    });
+    connect(bpmDouble, &QPushButton::clicked, this, [this] {
+        slotBpmScale(mixxx::Beats::BpmScale::Double);
+    });
     connect(bpmClear,
             &QPushButton::clicked,
             this,
             &DlgTrackInfo::slotBpmClear);
 
+    connect(bpmLock,
+            &QPushButton::clicked,
+            this,
+            &DlgTrackInfo::slotBpmLockClicked);
+
     connect(bpmConst,
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+            &QCheckBox::checkStateChanged,
+#else
             &QCheckBox::stateChanged,
+#endif
             this,
             &DlgTrackInfo::slotBpmConstChanged);
 
@@ -140,6 +180,11 @@ void DlgTrackInfo::init() {
             this,
             &DlgTrackInfo::slotKeyTextChanged);
 
+    connect(spinTuning,
+            QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+            this,
+            &DlgTrackInfo::slotTuningValueChanged);
+
     connect(bpmTap,
             &QPushButton::pressed,
             &m_tapFilter,
@@ -149,6 +194,81 @@ void DlgTrackInfo::init() {
             this,
             &DlgTrackInfo::slotBpmTap);
 
+    // Metadata fields
+    connect(txtTitle,
+            &QLineEdit::editingFinished,
+            this,
+            [this]() {
+                txtTitle->setText(txtTitle->text().trimmed());
+                m_trackRecord.refMetadata().refTrackInfo().setTitle(
+                        txtTitle->text());
+            });
+    connect(txtArtist,
+            &QLineEdit::editingFinished,
+            this,
+            [this]() {
+                txtArtist->setText(txtArtist->text().trimmed());
+                m_trackRecord.refMetadata().refTrackInfo().setArtist(
+                        txtArtist->text());
+            });
+    connect(txtAlbum,
+            &QLineEdit::editingFinished,
+            this,
+            [this]() {
+                txtAlbum->setText(txtAlbum->text().trimmed());
+                m_trackRecord.refMetadata().refAlbumInfo().setTitle(
+                        txtAlbum->text());
+            });
+    connect(txtAlbumArtist,
+            &QLineEdit::editingFinished,
+            this,
+            [this]() {
+                txtAlbumArtist->setText(txtAlbumArtist->text().trimmed());
+                m_trackRecord.refMetadata().refAlbumInfo().setArtist(
+                        txtAlbumArtist->text());
+            });
+    connect(txtGenre,
+            &QLineEdit::editingFinished,
+            this,
+            [this]() {
+                txtGenre->setText(txtGenre->text().trimmed());
+                m_trackRecord.refMetadata().refTrackInfo().setGenre(
+                        txtGenre->text());
+            });
+    connect(txtComposer,
+            &QLineEdit::editingFinished,
+            this,
+            [this]() {
+                txtComposer->setText(txtComposer->text().trimmed());
+                m_trackRecord.refMetadata().refTrackInfo().setComposer(
+                        txtComposer->text());
+            });
+    connect(txtGrouping,
+            &QLineEdit::editingFinished,
+            this,
+            [this]() {
+                txtGrouping->setText(txtGrouping->text().trimmed());
+                m_trackRecord.refMetadata().refTrackInfo().setGrouping(
+                        txtGrouping->text());
+            });
+    connect(txtYear,
+            &QLineEdit::editingFinished,
+            this,
+            [this]() {
+                txtYear->setText(txtYear->text().trimmed());
+                m_trackRecord.refMetadata().refTrackInfo().setYear(
+                        txtYear->text());
+            });
+    connect(txtTrackNumber,
+            &QLineEdit::editingFinished,
+            this,
+            [this]() {
+                txtTrackNumber->setText(txtTrackNumber->text().trimmed());
+                m_trackRecord.refMetadata().refTrackInfo().setTrackNumber(
+                        txtTrackNumber->text());
+            });
+
+    // Import and file browser buttons
     connect(btnImportMetadataFromFile,
             &QPushButton::clicked,
             this,
@@ -164,6 +284,7 @@ void DlgTrackInfo::init() {
             this,
             &DlgTrackInfo::slotOpenInFileBrowser);
 
+    // Cover art
     CoverArtCache* pCache = CoverArtCache::instance();
     if (pCache) {
         connect(pCache,
@@ -171,31 +292,51 @@ void DlgTrackInfo::init() {
                 this,
                 &DlgTrackInfo::slotCoverFound);
     }
-    connect(m_pWCoverArtLabel.get(),
-            &WCoverArtLabel::coverInfoSelected,
+
+    connect(m_pWCoverArtMenu,
+            &WCoverArtMenu::coverInfoSelected,
             this,
             &DlgTrackInfo::slotCoverInfoSelected);
-    connect(m_pWCoverArtLabel.get(),
-            &WCoverArtLabel::reloadCoverArt,
+
+    connect(m_pWCoverArtMenu,
+            &WCoverArtMenu::reloadCoverArt,
             this,
             &DlgTrackInfo::slotReloadCoverArt);
-}
 
-void DlgTrackInfo::slotOk() {
-    unloadTrack(true);
-    accept();
+    connect(m_pWStarRating,
+            &WStarRating::ratingChangeRequest,
+            this,
+            &DlgTrackInfo::slotRatingChanged);
+
+    btnColorPicker->setStyle(QStyleFactory::create(QStringLiteral("fusion")));
+    QMenu* pColorPickerMenu = new QMenu(this);
+    pColorPickerMenu->addAction(m_pColorPicker);
+    btnColorPicker->setMenu(pColorPickerMenu);
+
+    connect(btnColorPicker,
+            &QPushButton::clicked,
+            this,
+            &DlgTrackInfo::slotColorButtonClicked);
+    connect(m_pColorPicker.get(),
+            &WColorPickerAction::colorPicked,
+            this,
+            [this](const mixxx::RgbColor::optional_t& newColor) {
+                trackColorDialogSetColor(newColor);
+                m_trackRecord.setColor(newColor);
+            });
 }
 
 void DlgTrackInfo::slotApply() {
     saveTrack();
 }
 
-void DlgTrackInfo::slotCancel() {
-    unloadTrack(false);
-    reject();
+void DlgTrackInfo::slotOk() {
+    saveTrack();
+    accept();
 }
 
-void DlgTrackInfo::trackUpdated() {
+void DlgTrackInfo::slotCancel() {
+    reject();
 }
 
 void DlgTrackInfo::slotNextButton() {
@@ -234,63 +375,142 @@ void DlgTrackInfo::loadPrevTrack() {
     }
 }
 
-void DlgTrackInfo::populateFields(const Track& track) {
+void DlgTrackInfo::updateFromTrack(const Track& track) {
+    const QSignalBlocker signalBlocker(this);
+
     setWindowTitle(track.getInfo());
 
-    // Editable fields
-    txtTrackName->setText(track.getTitle());
-    txtArtist->setText(track.getArtist());
-    txtAlbum->setText(track.getAlbum());
-    txtAlbumArtist->setText(track.getAlbumArtist());
-    txtGenre->setText(track.getGenre());
-    txtComposer->setText(track.getComposer());
-    txtGrouping->setText(track.getGrouping());
-    txtYear->setText(track.getYear());
-    txtTrackNumber->setText(track.getTrackNumber());
-    txtComment->setPlainText(track.getComment());
+    // Cover art, file type and 'date added'
+    replaceTrackRecord(
+            track.getRecord(),
+            track.getLocation());
 
-    // Non-editable fields
-    txtDuration->setText(track.getDurationText(mixxx::Duration::Precision::SECONDS));
-    txtDateAdded->setText(mixxx::displayLocalDateTime(track.getDateAdded()));
+    // paint the color selector and check the respective color picker button
+    trackColorDialogSetColor(track.getColor());
+
     txtLocation->setText(QDir::toNativeSeparators(track.getLocation()));
-    txtType->setText(track.getType());
-    txtBitrate->setText(
-            track.getBitrateText() +
-            QChar(' ') +
-            tr(mixxx::audio::Bitrate::unit()));
-    txtBpm->setText(track.getBpmText());
-    m_keysClone = track.getKeys();
-    txtKey->setText(KeyUtils::getGlobalKeyText(m_keysClone));
-    const mixxx::ReplayGain replayGain(track.getReplayGain());
-    txtReplayGain->setText(mixxx::ReplayGain::ratioToString(replayGain.getRatio()));
 
     reloadTrackBeats(track);
 
-    m_loadedCoverInfo = track.getCoverInfoWithLocation();
-    m_pWCoverArtLabel->setCoverArt(m_loadedCoverInfo, QPixmap());
-    CoverArtCache::requestCover(this, m_loadedCoverInfo);
-    m_pWStarRating->slotTrackLoaded(m_pLoadedTrack);
+    m_pWStarRating->slotSetRating(m_pLoadedTrack->getRating());
+}
+
+void DlgTrackInfo::replaceTrackRecord(
+        mixxx::TrackRecord trackRecord,
+        const QString& trackLocation) {
+    // Signals are already blocked
+    m_trackRecord = std::move(trackRecord);
+
+    const auto coverInfo = CoverInfo(
+            m_trackRecord.getCoverInfo(),
+            trackLocation);
+    m_pWCoverArtLabel->setCoverInfoAndPixmap(coverInfo, QPixmap());
+    // Executed concurrently
+    CoverArtCache::requestCover(this, coverInfo);
+
+    // Non-editable fields
+    txtType->setText(
+            m_trackRecord.getFileType());
+    txtDateAdded->setText(
+            mixxx::displayLocalDateTime(
+                    mixxx::localDateTimeFromUtc(
+                            m_trackRecord.getDateAdded())));
+
+    QFileInfo info(trackLocation);
+    if (info.exists() && info.isFile()) {
+        int size = info.size();
+        QString sizeStr = QLocale().formattedDataSize(size, 1, QLocale::DataSizeSIFormat);
+        txtFileSize->setText(sizeStr);
+    }
+
+    updateTrackMetadataFields();
+}
+
+void DlgTrackInfo::updateTrackMetadataFields() {
+    const auto metadata = m_trackRecord.getMetadata();
+    const auto trackInfo = metadata.getTrackInfo();
+    const auto albumInfo = metadata.getAlbumInfo();
+    const auto signalInfo = metadata.getStreamInfo().getSignalInfo();
+
+    // Editable fields
+    txtTitle->setText(trackInfo.getTitle());
+    txtArtist->setText(trackInfo.getArtist());
+    txtAlbum->setText(albumInfo.getTitle());
+    txtAlbumArtist->setText(albumInfo.getArtist());
+    txtGenre->setText(trackInfo.getGenre());
+    txtComposer->setText(trackInfo.getComposer());
+    txtGrouping->setText(trackInfo.getGrouping());
+    txtYear->setText(trackInfo.getYear());
+    txtTrackNumber->setText(trackInfo.getTrackNumber());
+    txtComment->setPlainText(trackInfo.getComment());
+    txtBpm->setText(trackInfo.getBpmText());
+    displayKeyText();
+    displayTuningFields();
+
+    // Non-editable fields
+    txtDuration->setText(
+            metadata.getDurationText(mixxx::Duration::Precision::SECONDS));
+    QString bitrate = metadata.getBitrateText();
+    if (bitrate.isEmpty()) {
+        txtBitrate->clear();
+    } else {
+        txtBitrate->setText(bitrate + QChar(' ') + mixxx::audio::Bitrate::unit());
+    }
+    txtReplayGain->setText(
+            mixxx::ReplayGain::ratioToString(
+                    trackInfo.getReplayGain().getRatio()));
+
+    auto samplerate = signalInfo.getSampleRate();
+    if (samplerate.isValid()) {
+        txtSamplerate->setText(QString::number(samplerate.value()) + " Hz");
+    } else {
+        txtSamplerate->clear();
+    }
+}
+
+void DlgTrackInfo::updateSpinBpmFromBeats() {
+    auto bpmValue = mixxx::Bpm::kValueUndefined;
+    if (m_pLoadedTrack && m_pBeatsClone) {
+        const auto trackEndPosition = mixxx::audio::FramePos{
+                m_pLoadedTrack->getDuration() * m_pBeatsClone->getSampleRate()};
+        bpmValue = m_pBeatsClone
+                           ->getBpmInRange(mixxx::audio::kStartFramePos,
+                                   trackEndPosition)
+                           .valueOr(mixxx::Bpm::kValueUndefined);
+    }
+    spinBpm->setValue(bpmValue);
+}
+
+/// Updates Lock button text and enables/disables all BPM editing controls based on m_bpmLocked.
+void DlgTrackInfo::updateBpmEditControls() {
+    bpmLock->setText(m_bpmLocked ? tr("Unlock BPM") : tr("Lock BPM"));
+
+    bpmConst->setEnabled(!m_bpmLocked && m_trackHasBeatMap);
+    spinBpm->setEnabled(!m_bpmLocked && !m_trackHasBeatMap);
+    bpmTap->setEnabled(!m_bpmLocked && !m_trackHasBeatMap);
+    bpmHalve->setEnabled(!m_bpmLocked);
+    bpmTwoThirds->setEnabled(!m_bpmLocked);
+    bpmThreeFourths->setEnabled(!m_bpmLocked);
+    bpmFourFifths->setEnabled(!m_bpmLocked);
+    bpmFiveFourths->setEnabled(!m_bpmLocked);
+    bpmFourThirds->setEnabled(!m_bpmLocked);
+    bpmThreeHalves->setEnabled(!m_bpmLocked);
+    bpmDouble->setEnabled(!m_bpmLocked);
+    bpmClear->setEnabled(!m_bpmLocked);
 }
 
 void DlgTrackInfo::reloadTrackBeats(const Track& track) {
     m_pBeatsClone = track.getBeats();
-    if (m_pBeatsClone) {
-        spinBpm->setValue(m_pBeatsClone->getBpm());
-    } else {
-        spinBpm->setValue(0.0);
-    }
-    m_trackHasBeatMap = m_pBeatsClone &&
-            !(m_pBeatsClone->getCapabilities() & mixxx::Beats::BEATSCAP_SETBPM);
+    updateSpinBpmFromBeats();
+    updateBpmScaleButtonLabels();
+    m_trackHasBeatMap = m_pBeatsClone && !m_pBeatsClone->hasConstantTempo();
     bpmConst->setChecked(!m_trackHasBeatMap);
-    bpmConst->setEnabled(m_trackHasBeatMap); // We cannot make turn a BeatGrid to a BeatMap
-    spinBpm->setEnabled(!m_trackHasBeatMap); // We cannot change bpm continuously or tab them
-    bpmTap->setEnabled(!m_trackHasBeatMap);  // when we have a beatmap
 
-    if (track.isBpmLocked()) {
-        tabBPM->setEnabled(false);
-    } else {
-        tabBPM->setEnabled(true);
-    }
+    // Store the lock state from the track into the local staging variable.
+    // This will only be written back to the track on Apply/OK.
+    m_bpmLocked = track.isBpmLocked();
+
+    updateBpmEditControls();
 }
 
 void DlgTrackInfo::loadTrackInternal(const TrackPointer& pTrack) {
@@ -302,10 +522,10 @@ void DlgTrackInfo::loadTrackInternal(const TrackPointer& pTrack) {
 
     m_pLoadedTrack = pTrack;
 
-    populateFields(*m_pLoadedTrack);
+    updateFromTrack(*m_pLoadedTrack);
     m_pWCoverArtLabel->loadTrack(m_pLoadedTrack);
 
-    // We already listen to changed() so we don't need to listen to individual
+    // Listen to changed() so we don't need to listen to individual
     // signals such as cuesUpdates, coverArtUpdated(), etc.
     connect(pTrack.get(),
             &Track::changed,
@@ -318,7 +538,7 @@ void DlgTrackInfo::loadTrack(TrackPointer pTrack) {
         return;
     }
     loadTrackInternal(pTrack);
-    if (m_pDlgTagFetcher && m_pLoadedTrack) {
+    if (m_pDlgTagFetcher && m_pDlgTagFetcher->isVisible()) {
         m_pDlgTagFetcher->loadTrack(m_pLoadedTrack);
     }
 }
@@ -328,26 +548,39 @@ void DlgTrackInfo::loadTrack(const QModelIndex& index) {
         return;
     }
     TrackPointer pTrack = m_pTrackModel->getTrack(index);
+    VERIFY_OR_DEBUG_ASSERT(pTrack) {
+        return;
+    }
     m_currentTrackIndex = index;
     loadTrackInternal(pTrack);
-    if (m_pDlgTagFetcher && m_currentTrackIndex.isValid()) {
+    if (m_pDlgTagFetcher && m_pDlgTagFetcher->isVisible()) {
         m_pDlgTagFetcher->loadTrack(m_currentTrackIndex);
     }
 }
 
+void DlgTrackInfo::focusField(const QString& property) {
+    if (property.isEmpty()) {
+        return;
+    }
+    auto it = m_propertyWidgets.constFind(property);
+    if (it != m_propertyWidgets.constEnd()) {
+        if (property == kBpmPropertyName) {
+            // If we shall focus the BPM spinbox, switch to BPM tab
+            tabWidget->setCurrentIndex(tabWidget->indexOf(tabBPM));
+        }
+        it.value()->setFocus();
+    }
+}
+
 void DlgTrackInfo::slotCoverFound(
-        const QObject* pRequestor,
+        const QObject* pRequester,
         const CoverInfo& coverInfo,
-        const QPixmap& pixmap,
-        mixxx::cache_key_t requestedCacheKey,
-        bool coverInfoUpdated) {
-    Q_UNUSED(requestedCacheKey);
-    Q_UNUSED(coverInfoUpdated);
-    if (pRequestor == this &&
+        const QPixmap& pixmap) {
+    if (pRequester == this &&
             m_pLoadedTrack &&
-            m_loadedCoverInfo.trackLocation == coverInfo.trackLocation) {
-        m_loadedCoverInfo = coverInfo;
-        m_pWCoverArtLabel->setCoverArt(coverInfo, pixmap);
+            m_pLoadedTrack->getLocation() == coverInfo.trackLocation) {
+        m_trackRecord.setCoverInfo(coverInfo);
+        m_pWCoverArtLabel->setCoverInfoAndPixmap(coverInfo, pixmap);
     }
 }
 
@@ -357,7 +590,7 @@ void DlgTrackInfo::slotReloadCoverArt() {
     }
     slotCoverInfoSelected(
             CoverInfoGuesser().guessCoverInfoForTrack(
-                    *m_pLoadedTrack));
+                    m_pLoadedTrack));
 }
 
 void DlgTrackInfo::slotCoverInfoSelected(const CoverInfoRelative& coverInfo) {
@@ -365,16 +598,44 @@ void DlgTrackInfo::slotCoverInfoSelected(const CoverInfoRelative& coverInfo) {
     VERIFY_OR_DEBUG_ASSERT(m_pLoadedTrack) {
         return;
     }
-    m_loadedCoverInfo = CoverInfo(coverInfo, m_pLoadedTrack->getLocation());
-    CoverArtCache::requestCover(this, m_loadedCoverInfo);
+    m_trackRecord.setCoverInfo(coverInfo);
+    CoverArtCache::requestCover(this, CoverInfo(coverInfo, m_pLoadedTrack->getLocation()));
 }
 
 void DlgTrackInfo::slotOpenInFileBrowser() {
     if (!m_pLoadedTrack) {
         return;
     }
-
     mixxx::DesktopHelper::openInFileBrowser(QStringList(m_pLoadedTrack->getLocation()));
+}
+
+void DlgTrackInfo::slotColorButtonClicked() {
+    if (!m_pLoadedTrack) {
+        return;
+    }
+    btnColorPicker->showMenu();
+}
+
+void DlgTrackInfo::trackColorDialogSetColor(const mixxx::RgbColor::optional_t& newColor) {
+    m_pColorPicker->setSelectedColor(newColor);
+    btnColorPicker->menu()->close();
+
+    if (newColor) {
+        btnColorPicker->setText("");
+        const QColor ccolor = mixxx::RgbColor::toQColor(newColor);
+        const QString styleSheet =
+                QStringLiteral(
+                        "QPushButton { background-color: %1; color: %2; }")
+                        .arg(ccolor.name(QColor::HexRgb),
+                                Color::isDimColor(ccolor)
+                                        ? "white"
+                                        : "black");
+        btnColorPicker->setStyleSheet(styleSheet);
+    } else { // no color
+        btnColorPicker->setText(tr("(no color)"));
+        // clear custom stylesheet, i.e. restore Fusion style,
+        btnColorPicker->setStyleSheet("");
+    }
 }
 
 void DlgTrackInfo::saveTrack() {
@@ -382,56 +643,51 @@ void DlgTrackInfo::saveTrack() {
         return;
     }
 
+    // In case Apply is triggered by hotkey AND a QLineEdit with pending changes
+    // is focused AND the user did not hit Enter to finish editing,
+    // the content of that focused line edit would be reset to the last confirmed state.
+    // This hack makes a focused QLineEdit emit editingFinished() (clearFocus()
+    // implicitly emits a focusOutEvent()
+    if (this == QApplication::activeWindow()) {
+        auto* pFocusWidget = QApplication::focusWidget();
+        if (pFocusWidget) {
+            pFocusWidget->clearFocus();
+            pFocusWidget->setFocus();
+        }
+    }
+
+    // Special case handling for the comment field that is not
+    // updated by the editingFinished signal.
+    m_trackRecord.refMetadata().refTrackInfo().setComment(txtComment->toPlainText());
+
     // First, disconnect the track changed signal. Otherwise we signal ourselves
     // and repopulate all these fields.
-    disconnect(m_pLoadedTrack.get(),
-            &Track::changed,
-            this,
-            &DlgTrackInfo::slotTrackChanged);
+    const QSignalBlocker signalBlocker(this);
+    // If the user is editing the bpm or key and hits enter to close DlgTrackInfo,
+    // the editingFinished signal will not fire in time. Invoke the connected
+    // handlers manually to capture any changes. If the bpm or key was unchanged
+    // or invalid then the change will be ignored/rejected.
+    slotSpinBpmValueChanged(spinBpm->value());
+    updateKeyText();
 
-    m_pLoadedTrack->setTitle(txtTrackName->text());
-    m_pLoadedTrack->setArtist(txtArtist->text());
-    m_pLoadedTrack->setAlbum(txtAlbum->text());
-    m_pLoadedTrack->setAlbumArtist(txtAlbumArtist->text());
-    m_pLoadedTrack->setGenre(txtGenre->text());
-    m_pLoadedTrack->setComposer(txtComposer->text());
-    m_pLoadedTrack->setGrouping(txtGrouping->text());
-    m_pLoadedTrack->setYear(txtYear->text());
-    m_pLoadedTrack->setTrackNumber(txtTrackNumber->text());
-    m_pLoadedTrack->setComment(txtComment->toPlainText());
+    slotTuningValueChanged(spinTuning->value());
+    m_trackRecord.setBpmLocked(m_bpmLocked);
 
-    m_pLoadedTrack->trySetBeats(m_pBeatsClone);
-    reloadTrackBeats(*m_pLoadedTrack);
-
-    // If the user is editing the key and hits enter to close DlgTrackInfo, the
-    // editingFinished signal will not fire in time. Run the key text changed
-    // handler now to see if the key was edited. If the key was unchanged or
-    // invalid then the change will be rejected.
-    slotKeyTextChanged();
-
-    m_pLoadedTrack->setKeys(m_keysClone);
-    m_pLoadedTrack->setCoverInfo(m_loadedCoverInfo);
-
-    // Reconnect changed signals now.
-    connect(m_pLoadedTrack.get(),
-            &Track::changed,
-            this,
-            &DlgTrackInfo::slotTrackChanged);
-}
-
-void DlgTrackInfo::unloadTrack(bool save) {
-    if (!m_pLoadedTrack) {
-        return;
-    }
-
-    if (save) {
-        saveTrack();
-    }
-
-    clear();
+    // Update the cached track
+    //
+    // If replaceRecord() returns true then both m_trackRecord and m_pBeatsClone
+    // will be updated by the subsequent Track::changed() signal to keep them
+    // synchronized with the track. Otherwise the track has not been modified and
+    // both members must remain valid. Do not use std::move() for passing arguments!
+    // Else triggering apply twice in quick succession might clear the metadata.
+    m_pLoadedTrack->replaceRecord(m_trackRecord, m_pBeatsClone);
 }
 
 void DlgTrackInfo::clear() {
+    const QSignalBlocker signalBlocker(this);
+
+    setWindowTitle(QString());
+
     if (m_pLoadedTrack) {
         disconnect(m_pLoadedTrack.get(),
                 &Track::changed,
@@ -440,77 +696,63 @@ void DlgTrackInfo::clear() {
         m_pLoadedTrack.reset();
     }
 
-    txtTrackName->setText("");
-    txtArtist->setText("");
-    txtAlbum->setText("");
-    txtAlbumArtist->setText("");
-    txtGenre->setText("");
-    txtComposer->setText("");
-    txtGrouping->setText("");
-    txtYear->setText("");
-    txtTrackNumber->setText("");
-    txtComment->setPlainText("");
-    spinBpm->setValue(0.0);
-    m_pBeatsClone.clear();
-    m_keysClone = Keys();
+    resetTrackRecord();
 
-    txtDuration->setText("");
-    txtType->setText("");
+    m_pBeatsClone.reset();
+    m_bpmLocked = false;
+    updateSpinBpmFromBeats();
+
     txtLocation->setText("");
-    txtBitrate->setText("");
-    txtBpm->setText("");
-    txtKey->setText("");
-    txtReplayGain->setText("");
 
-    m_loadedCoverInfo = CoverInfo();
-    m_pWCoverArtLabel->setCoverArt(m_loadedCoverInfo, QPixmap());
+    m_pWStarRating->slotSetRating(0);
 }
 
-void DlgTrackInfo::slotBpmDouble() {
-    m_pBeatsClone = m_pBeatsClone->scale(mixxx::Beats::DOUBLE);
-    // read back the actual value
-    double newValue = m_pBeatsClone->getBpm();
-    spinBpm->setValue(newValue);
+void DlgTrackInfo::slotBpmScale(mixxx::Beats::BpmScale bpmScale) {
+    if (!m_pBeatsClone) {
+        return;
+    }
+    const auto scaledBeats = m_pBeatsClone->tryScale(bpmScale);
+    if (scaledBeats) {
+        m_pBeatsClone = *scaledBeats;
+        updateSpinBpmFromBeats();
+        updateBpmScaleButtonLabels();
+    }
 }
 
-void DlgTrackInfo::slotBpmHalve() {
-    m_pBeatsClone = m_pBeatsClone->scale(mixxx::Beats::HALVE);
-    // read back the actual value
-    double newValue = m_pBeatsClone->getBpm();
-    spinBpm->setValue(newValue);
-}
+void DlgTrackInfo::updateBpmScaleButtonLabels() {
+    // Get current BPM from the spinbox
+    const double bpm = spinBpm->value();
 
-void DlgTrackInfo::slotBpmTwoThirds() {
-    m_pBeatsClone = m_pBeatsClone->scale(mixxx::Beats::TWOTHIRDS);
-    // read back the actual value
-    double newValue = m_pBeatsClone->getBpm();
-    spinBpm->setValue(newValue);
-}
+    auto formatLabel = [bpm](const QString& baseLabel, double scale) -> QString {
+        if (bpm <= 0) {
+            return baseLabel;
+        }
+        const double scaledBpm = bpm * scale;
+        QLocale loc;
+        QString scaledBpmStr = loc.toString(scaledBpm, 'f', 2);
+        while (scaledBpmStr.endsWith('0')) {
+            scaledBpmStr.chop(1);
+        }
+        if (scaledBpmStr.endsWith(loc.decimalPoint())) {
+            scaledBpmStr.chop(1);
+        }
+        return QStringLiteral("%1 | %2 BPM").arg(baseLabel, scaledBpmStr);
+    };
 
-void DlgTrackInfo::slotBpmThreeFourth() {
-    m_pBeatsClone = m_pBeatsClone->scale(mixxx::Beats::THREEFOURTHS);
-    // read back the actual value
-    double newValue = m_pBeatsClone->getBpm();
-    spinBpm->setValue(newValue);
-}
-
-void DlgTrackInfo::slotBpmFourThirds() {
-    m_pBeatsClone = m_pBeatsClone->scale(mixxx::Beats::FOURTHIRDS);
-    // read back the actual value
-    double newValue = m_pBeatsClone->getBpm();
-    spinBpm->setValue(newValue);
-}
-
-void DlgTrackInfo::slotBpmThreeHalves() {
-    m_pBeatsClone = m_pBeatsClone->scale(mixxx::Beats::THREEHALVES);
-    // read back the actual value
-    double newValue = m_pBeatsClone->getBpm();
-    spinBpm->setValue(newValue);
+    bpmHalve->setText(formatLabel(tr("1/2 BPM"), 0.5));
+    bpmTwoThirds->setText(formatLabel(tr("2/3 BPM"), 2.0 / 3.0));
+    bpmThreeFourths->setText(formatLabel(tr("3/4 BPM"), 3.0 / 4.0));
+    bpmFourFifths->setText(formatLabel(tr("4/5 BPM"), 4.0 / 5.0));
+    bpmFiveFourths->setText(formatLabel(tr("5/4 BPM"), 5.0 / 4.0));
+    bpmFourThirds->setText(formatLabel(tr("4/3 BPM"), 4.0 / 3.0));
+    bpmThreeHalves->setText(formatLabel(tr("3/2 BPM"), 3.0 / 2.0));
+    bpmDouble->setText(formatLabel(tr("2x BPM"), 2.0));
 }
 
 void DlgTrackInfo::slotBpmClear() {
-    spinBpm->setValue(0);
-    m_pBeatsClone.clear();
+    m_pBeatsClone.reset();
+    updateSpinBpmFromBeats();
+    updateBpmScaleButtonLabels();
 
     bpmConst->setChecked(true);
     bpmConst->setEnabled(m_trackHasBeatMap);
@@ -518,134 +760,230 @@ void DlgTrackInfo::slotBpmClear() {
     bpmTap->setEnabled(true);
 }
 
-void DlgTrackInfo::slotBpmConstChanged(int state) {
-    if (state != Qt::Unchecked) {
-        // const beatgrid requested
-        if (spinBpm->value() > 0) {
-            // Since the user is not satisfied with the beat map,
-            // it is hard to predict a fitting beat. We know that we
-            // cannot use the first beat, since it is out of sync in
-            // almost all cases.
-            // The cue point should be set on a beat, so this seems
-            // to be a good alternative
-            CuePosition cue = m_pLoadedTrack->getCuePoint();
-            m_pBeatsClone = BeatFactory::makeBeatGrid(
-                    m_pLoadedTrack->getSampleRate(), spinBpm->value(), cue.getPosition());
-        } else {
-            m_pBeatsClone.clear();
-        }
-        spinBpm->setEnabled(true);
-        bpmTap->setEnabled(true);
-    } else {
-        // try to reload BeatMap from the Track
-        reloadTrackBeats(*m_pLoadedTrack);
+void DlgTrackInfo::slotBpmLockClicked() {
+    if (!m_pLoadedTrack) {
+        return;
     }
+    m_bpmLocked = !m_bpmLocked;
+    updateBpmEditControls();
 }
 
-void DlgTrackInfo::slotBpmTap(double averageLength, int numSamples) {
-    Q_UNUSED(numSamples);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+void DlgTrackInfo::slotBpmConstChanged(Qt::CheckState state) {
+#else
+void DlgTrackInfo::slotBpmConstChanged(int state) {
+#endif
+    if (state == Qt::Unchecked) {
+        // try to reload BeatMap from the Track
+        reloadTrackBeats(*m_pLoadedTrack);
+        return;
+    }
+    spinBpm->setEnabled(true);
+    bpmTap->setEnabled(true);
+    slotSpinBpmValueChanged(spinBpm->value());
+}
+
+void DlgTrackInfo::slotBpmTap(double averageLength, int) {
     if (averageLength == 0) {
         return;
     }
-    double averageBpm = 60.0 * 1000.0 / averageLength;
+    auto averageBpm = mixxx::Bpm(60.0 * 1000.0 / averageLength);
     averageBpm = BeatUtils::roundBpmWithinRange(averageBpm - kBpmTabRounding,
             averageBpm,
             averageBpm + kBpmTabRounding);
-    if (averageBpm != m_dLastTapedBpm) {
-        m_dLastTapedBpm = averageBpm;
-        spinBpm->setValue(averageBpm);
+    if (averageBpm != m_lastTapedBpm) {
+        m_lastTapedBpm = averageBpm;
+        spinBpm->setValue(averageBpm.valueOr(mixxx::Bpm::kValueUndefined));
     }
 }
 
 void DlgTrackInfo::slotSpinBpmValueChanged(double value) {
-    if (value <= 0) {
-        m_pBeatsClone.clear();
+    const auto bpm = mixxx::Bpm(value);
+    if (!bpm.isValid()) {
+        m_pBeatsClone.reset();
         return;
     }
 
-    if (!m_pBeatsClone) {
-        CuePosition cue = m_pLoadedTrack->getCuePoint();
-        m_pBeatsClone = BeatFactory::makeBeatGrid(
-                m_pLoadedTrack->getSampleRate(), value, cue.getPosition());
+    if (m_pLoadedTrack) {
+        if (m_pBeatsClone) {
+            const auto trackEndPosition = mixxx::audio::FramePos{
+                    m_pLoadedTrack->getDuration() * m_pBeatsClone->getSampleRate()};
+            const mixxx::Bpm oldBpm = m_pBeatsClone->getBpmInRange(
+                    mixxx::audio::kStartFramePos, trackEndPosition);
+            if (oldBpm == bpm) {
+                return;
+            }
+            m_pBeatsClone = m_pBeatsClone->trySetBpm(bpm).value_or(m_pBeatsClone);
+        } else {
+            mixxx::audio::FramePos cuePosition = m_pLoadedTrack->getMainCuePosition();
+            // This should never happen, but we cannot be sure
+            VERIFY_OR_DEBUG_ASSERT(cuePosition.isValid()) {
+                cuePosition = mixxx::audio::kStartFramePos;
+            }
+            m_pBeatsClone = mixxx::Beats::fromConstTempo(
+                    m_pLoadedTrack->getSampleRate(),
+                    // Cue positions might be fractional, i.e. not on frame boundaries!
+                    cuePosition.toNearestFrameBoundary(),
+                    bpm);
+        }
     }
 
-    double oldValue = m_pBeatsClone->getBpm();
-    if (oldValue == value) {
+    updateSpinBpmFromBeats();
+    updateBpmScaleButtonLabels();
+}
+
+void DlgTrackInfo::updateKeyText() {
+    const auto keyText = txtKey->text();
+    m_trackRecord.updateGlobalKeyNormalizeText(
+            keyText,
+            mixxx::track::io::key::USER);
+    displayKeyText();
+}
+
+void DlgTrackInfo::displayKeyText() {
+    const QString keyText = KeyUtils::keyToString(m_trackRecord.getKeys().getGlobalKey());
+    txtKey->setText(keyText);
+}
+
+void DlgTrackInfo::displayTuningFields() {
+    const double tuningHz =
+            m_trackRecord.getKeys().getGlobalTuningFrequencyHz();
+    const QSignalBlocker blocker(spinTuning);
+    if (tuningHz > 0.0) {
+        // Block signals to avoid triggering slotTuningValueChanged
+        // while we are just loading data into the widget.
+        spinTuning->setValue(tuningHz);
+
+        const double cents = kCentsPerOctave *
+                std::log2(tuningHz / kStandardTuningHz);
+        const int centsRounded = static_cast<int>(std::lround(cents));
+        const QString offsetText = centsRounded >= 0
+                ? QStringLiteral("+%1 ct").arg(centsRounded)
+                : QStringLiteral("%1 ct").arg(centsRounded);
+        txtTuningCents->setText(offsetText);
+    } else {
+        // No tuning data: set to minimum (triggers specialValueText = blank)
+        spinTuning->setValue(spinTuning->minimum());
+        txtTuningCents->clear();
+    }
+}
+
+void DlgTrackInfo::slotTuningValueChanged(double value) {
+    // Store the user-entered Hz value in the Keys protobuf
+    Keys keys = m_trackRecord.getKeys();
+    if (value <= spinTuning->minimum()) {
+        // Special value (minimum) means "no tuning set" — store 0 Hz
+        keys.setGlobalTuningFrequencyHz(0.0);
+        m_trackRecord.setKeys(std::move(keys));
+        txtTuningCents->clear();
         return;
     }
 
-    if (m_pBeatsClone->getCapabilities() & mixxx::Beats::BEATSCAP_SETBPM) {
-        m_pBeatsClone = m_pBeatsClone->setBpm(value);
-    }
+    keys.setGlobalTuningFrequencyHz(value);
+    m_trackRecord.setKeys(std::move(keys));
 
-    // read back the actual value
-    double newValue = m_pBeatsClone->getBpm();
-    spinBpm->setValue(newValue);
+    // Update the cents offset label so the user gets immediate feedback
+    const double cents = kCentsPerOctave *
+            std::log2(value / kStandardTuningHz);
+    const int centsRounded = static_cast<int>(std::lround(cents));
+    const QString offsetText = centsRounded >= 0
+            ? QStringLiteral("+%1 ct").arg(centsRounded)
+            : QStringLiteral("%1 ct").arg(centsRounded);
+    txtTuningCents->setText(offsetText);
 }
 
 void DlgTrackInfo::slotKeyTextChanged() {
-    // Try to parse the user's input as a key.
-    const QString newKeyText = txtKey->text();
-    Keys newKeys = KeyFactory::makeBasicKeysFromText(newKeyText,
-            mixxx::track::io::key::USER);
-    const mixxx::track::io::key::ChromaticKey globalKey(newKeys.getGlobalKey());
+    updateKeyText();
+}
 
-    // If the new key string is invalid and not empty them reject the new key.
-    if (globalKey == mixxx::track::io::key::INVALID && !newKeyText.isEmpty()) {
-        txtKey->setText(KeyUtils::getGlobalKeyText(m_keysClone));
+void DlgTrackInfo::slotRatingChanged(int rating) {
+    if (!m_pLoadedTrack) {
         return;
     }
-
-    // If the new key is the same as the old key, reject the change.
-    if (globalKey == m_keysClone.getGlobalKey()) {
-        return;
+    if (m_trackRecord.isValidRating(rating) &&
+            rating != m_trackRecord.getRating()) {
+        m_pWStarRating->slotSetRating(rating);
+        m_trackRecord.setRating(rating);
     }
-
-    // Otherwise, accept.
-    m_keysClone = newKeys;
 }
 
 void DlgTrackInfo::slotImportMetadataFromFile() {
     if (!m_pLoadedTrack) {
         return;
     }
-    mixxx::TrackMetadata trackMetadata;
-    QImage coverImage;
-    const auto [importResult, metadataSynchronized] =
-            SoundSourceProxy(m_pLoadedTrack)
-                    .importTrackMetadataAndCoverImage(
-                            &trackMetadata, &coverImage);
+
+    // Initialize the metadata with the current metadata to avoid
+    // losing existing metadata or to lose the beat grid by replacing
+    // it with a default grid created from an imprecise BPM.
+    // See also: https://github.com/mixxxdj/mixxx/issues/10420
+    // In addition we need to preserve all other track properties
+    // that are stored in TrackRecord, which serves as the underlying
+    // model for this dialog.
+    mixxx::TrackRecord trackRecord = m_pLoadedTrack->getRecord();
+    mixxx::TrackMetadata trackMetadata = trackRecord.getMetadata();
+
+    const auto resetMissingTagMetadata =
+            m_pUserSettings->getValue<bool>(
+                    mixxx::library::prefs::
+                            kResetMissingTagMetadataOnImportConfigKey);
+
+    constexpr QImage* pNoCoverImport = nullptr;
+
+    const auto importTrackMetadata = [&](mixxx::TrackMetadata* metadata) {
+        return SoundSourceProxy(m_pLoadedTrack)
+                .importTrackMetadataAndCoverImage(
+                        metadata,
+                        pNoCoverImport,
+                        resetMissingTagMetadata);
+    };
+
+    const auto [importResult, sourceSynchronizedAt] =
+            importTrackMetadata(&trackMetadata);
+
     if (importResult != mixxx::MetadataSource::ImportResult::Succeeded) {
         return;
     }
-    auto fileAccess = m_pLoadedTrack->getFileAccess();
-    auto guessedCoverInfo = CoverInfoGuesser().guessCoverInfo(
-            fileAccess.info(),
-            trackMetadata.getAlbumInfo().getTitle(),
-            coverImage);
-    // Allocate a temporary track object for repopulating the fields.
-    // We cannot reuse m_pLoadedTrack, because it might already been
-    // modified and we don't want to lose those changes.
-    // TODO: Populate fields from TrackRecord instead of Track
-    TrackPointer pTrack = Track::newTemporary(std::move(fileAccess));
-    DEBUG_ASSERT(pTrack);
-    pTrack->importMetadata(std::move(trackMetadata));
-    pTrack->setCoverInfo(std::move(guessedCoverInfo));
-    populateFields(*pTrack);
+
+    const mixxx::FileInfo fileInfo = m_pLoadedTrack->getFileInfo();
+
+    trackRecord.replaceMetadataFromSource(
+            std::move(trackMetadata),
+            sourceSynchronizedAt);
+
+    QString importedKeyText =
+            trackRecord.getMetadata().getTrackInfo().getKeyText();
+
+    {
+        Keys newKeys = KeyFactory::makeBasicKeysKeepText(
+                importedKeyText,
+                mixxx::track::io::key::FILE_METADATA);
+
+        if (newKeys.getGlobalKey() != mixxx::track::io::key::INVALID &&
+                trackRecord.getKeys().getGlobalKeyText() !=
+                        importedKeyText) {
+            // Only replace the keys with a single new key if valid and different.
+            // Otherwise preserve existing array of keys for different positions.
+            trackRecord.setKeys(std::move(newKeys));
+        }
+    }
+
+    replaceTrackRecord(std::move(trackRecord), fileInfo.location());
 }
 
 void DlgTrackInfo::slotTrackChanged(TrackId trackId) {
-    if (m_pLoadedTrack && m_pLoadedTrack->getId() == trackId) {
-        populateFields(*m_pLoadedTrack);
+    if (m_pLoadedTrack &&
+            m_pLoadedTrack->getId() == trackId) {
+        updateFromTrack(*m_pLoadedTrack);
     }
 }
 
 void DlgTrackInfo::slotImportMetadataFromMusicBrainz() {
     if (!m_pDlgTagFetcher) {
         m_pDlgTagFetcher = std::make_unique<DlgTagFetcher>(
-                m_pTrackModel);
+                m_pUserSettings, m_pTrackModel);
         connect(m_pDlgTagFetcher.get(),
                 &QDialog::finished,
+                this,
                 [this]() {
                     if (m_pDlgTagFetcher.get() == sender()) {
                         m_pDlgTagFetcher.release()->deleteLater();
@@ -671,4 +1009,172 @@ void DlgTrackInfo::slotImportMetadataFromMusicBrainz() {
         m_pDlgTagFetcher->loadTrack(m_pLoadedTrack);
     }
     m_pDlgTagFetcher->show();
+}
+void DlgTrackInfo::showEvent(QShowEvent* pEvent) {
+    QDialog::showEvent(pEvent);
+    adjustWidgetSizes();
+    maybeMakeDialogScrollable();
+}
+
+void DlgTrackInfo::resizeEvent(QResizeEvent* pEvent) {
+    QDialog::resizeEvent(pEvent);
+    adjustWidgetSizes();
+}
+
+void DlgTrackInfo::adjustWidgetSizes() {
+    if (!isVisible()) {
+        // Likely one of the resize events before show().
+        // Widgets don't have their final size, yet, so it
+        // makes no sense to resize the cover label.
+        return;
+    }
+
+    if (m_widgetSizesFixed) {
+        return;
+    }
+    // Set this now to avoid re-entrance on multiple resize events in quick succession
+    m_widgetSizesFixed = true;
+
+    // Set a maximum size on the cover label so it can use the available space
+    // but doesn't force-expand the dialog.
+    // The cover label spans across three tag rows and the two rightmost columns.
+    // Unfortunately we can't read row/column sizes directly, so we use the widgets.
+    int contHeight = txtTitle->height() + txtArtist->height() + txtAlbum->height();
+    int vSpacing = tags_layout->verticalSpacing();
+    int totalHeight = vSpacing * 2 + contHeight;
+
+    int contWidth = lblYear->width() + txtYear->width();
+    int hSpacing = tags_layout->horizontalSpacing();
+    int totalWidth = contWidth + hSpacing;
+
+    m_pWCoverArtLabel->setMaxSize(QSize(totalWidth, totalHeight));
+
+    // Also clamp height of the cover's parent widget. Keeping its height minimal
+    // can't be accomplished with QSizePolicies alone unfortunately.
+    coverWidget->setFixedHeight(totalHeight);
+
+    // Set fixed height on stars widget so it doesn't make the adjacent
+    // txtAlbumArtist expand vertically
+    m_pWStarRating->setFixedHeight(txtAlbumArtist->height());
+
+    // Set the minimum height for the Comment editor to at least 3 line. Let's
+    // use the triple the height of a QLineEdit because they are sized correctly.
+    // The editor can expand vertically when the dialog is resized.
+    txtComment->setMinimumHeight(txtTrackNumber->geometry().height() * 3);
+}
+
+void DlgTrackInfo::maybeMakeDialogScrollable() {
+    // If the dialog doesn't fit the screen (with some margin), make it scrollable
+    // by putting the Summary tab inside a QScrollArea (plus some magic);
+    const QScreen* const pScreen = screen();
+    QRect screenAvailableGeometry;
+    VERIFY_OR_DEBUG_ASSERT(pScreen) {
+        qWarning() << "Assuming screen size of 800x600px.";
+        screenAvailableGeometry = QRect(0, 0, 800, 600);
+    }
+    else {
+        screenAvailableGeometry = pScreen->availableGeometry();
+    }
+
+    const QRect geometry = frameGeometry();
+    int currHeight = geometry.height();
+    int top = geometry.top();
+#ifndef __WINDOWS__
+    // On Linux, when the window is shown for the first time by the window manager,
+    // Qt doesn't have information about the frame size, so the offset is zero.
+    // As such, the first time it opens the window does not include the offset.
+    // Assume window decoration is 30 px tall, the frame is 2 px wide and some margin.
+    // Even for taller decoration, this kind of works since the Cancel|Reset|Okay buttons
+    // would still be partly visible.
+    // FIXME: we could also assume the window decoration is about as tall as
+    // those button and simply subtract btnCancel->height().
+    constexpr int kDecorationHeight = 50;
+    currHeight += kDecorationHeight;
+    top -= kDecorationHeight;
+#endif
+
+    if (currHeight > screenAvailableGeometry.height()) {
+        int origWidth = frameGeometry().width();
+        parented_ptr<QScrollArea> pScrollArea = make_parented<QScrollArea>(tabWidget);
+        pScrollArea->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContentsOnFirstShow);
+
+        // Store the Summary tab's title before we (implicitly) remove its tab via
+        // QScrollArea::setWidget().
+        const QString summaryTitle = tabWidget->tabText(tabWidget->indexOf(tabSummary));
+        pScrollArea->setWidget(tabSummary);
+
+        // With true, adjustSize() avoids the horizontal scrollbar, but the comment
+        // editor will grow taller than necessary (~5 lines).
+        // With false, the comment editor will be small (~2 lines), but adjustSize()
+        // won't avoid the horizontal scrollbar, even when we use the Summary tab's
+        // width for the QScrollArea's minimum width.
+        pScrollArea->setWidgetResizable(true);
+
+        // Some settings to get the same look as the regular layout/view:
+        // By default, the QScrollArea would use another palette. Disable that.
+        pScrollArea->viewport()->setAutoFillBackground(false);
+        pScrollArea->widget()->setAutoFillBackground(false);
+        // Also don't draw an extra border
+        pScrollArea->setFrameStyle(QFrame::NoFrame);
+        // Now the scrollbar doesn't have borders anymore (it relied on those of
+        // the QScrollArea it seems), but the borders of tabSummary do the trick.
+
+        // This doesn't hurt either, though the scrollbar still stands out
+        // a tiny bit at the top:
+        // set margins to 0 before computing the size hint so the minimum
+        // width below is based on the content's preferred size, not default
+        // margins.
+        pScrollArea->setContentsMargins(0, 0, 0, 0);
+        tabSummary->setContentsMargins(0, 0, 0, 0);
+
+        // Expand the QScrollArea so that we don't need the horizontal scrollbar.
+        // Use the size hint (preferred width) instead of the current width,
+        // because with long translations (e.g. French) the current width may
+        // be too narrow for the content to fit without a horizontal scrollbar.
+        pScrollArea->setMinimumWidth(tabSummary->sizeHint().width());
+
+        // Move the Summary tab into the QScrollArea
+        tabWidget->removeTab(tabWidget->indexOf(tabSummary));
+        tabWidget->insertTab(0, pScrollArea.get(), summaryTitle);
+        tabWidget->setCurrentIndex(0);
+
+        // For some reason the reparenting removes the size adjustment we applied
+        // to txtComment in adjustWidgetSizes(). Let's set a fixed...
+        txtComment->setFixedHeight(txtTrackNumber->geometry().height() * 3);
+
+        // Note: with this alone the dialog would be much smaller than necessary.
+        // Without this the dialog would fit the screen exactly, but some parts
+        // may still be occluded by taskbar or other (system) toolbars.
+        // Also, for some setGeometry() would not trigger a resize event, even
+        // though the dialog is reported to be visible. (noticed on Linux)
+        adjustSize();
+
+        // Now expand vertically to available screen height.
+        // And show horizontally centered (Note: for some reason frameGeometry().left()
+        // would not work reliably after adjustSize(), dialog would be moved to left side.
+        // Use the dialog's width after adjustSize() which accounts for the scroll
+        // area's minimum width (incl. long translations), but don't make it smaller
+        // than the original width and cap it at the available screen width.
+        int newWidth = math_min(
+                math_max(origWidth, frameGeometry().width()),
+                screenAvailableGeometry.width());
+        int newX = screenAvailableGeometry.left() +
+                screenAvailableGeometry.width() / 2 -
+                newWidth / 2;
+        int optHeight = screenAvailableGeometry.height();
+#ifndef __WINDOWS__
+        optHeight -= kDecorationHeight;
+#endif
+        setGeometry(
+                newX,
+                screenAvailableGeometry.top(),
+                newWidth,
+                optHeight);
+    } else if (geometry.bottom() > screenAvailableGeometry.bottom()) {
+        // Dialog fits the available space but is positioned too low and buttons
+        // are (partially) occluded by the taskbar
+        // Move it up.
+        int overlap = geometry.bottom() - screenAvailableGeometry.bottom();
+        move(geometry.x(), top - overlap);
+    }
 }

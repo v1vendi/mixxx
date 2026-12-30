@@ -1,30 +1,24 @@
 #pragma once
 
 #include <QAction>
-#include <QIcon>
-#include <QList>
-#include <QModelIndex>
 #include <QObject>
 #include <QPointer>
 #include <QSharedPointer>
 #include <QString>
-#include <QStringListModel>
 #include <QUrl>
 #include <QVariant>
 
-#include "library/dao/trackdao.h"
 #include "library/libraryfeature.h"
 #include "library/treeitemmodel.h"
 #include "preferences/usersettings.h"
-#ifdef __ENGINEPRIME__
 #include "util/parented_ptr.h"
-#endif
 
 class DlgHidden;
 class DlgMissing;
 class BaseTrackCache;
 class LibraryTableModel;
 class TrackCollection;
+class QModelIndex;
 
 class MixxxLibraryFeature final : public LibraryFeature {
     Q_OBJECT
@@ -34,10 +28,9 @@ class MixxxLibraryFeature final : public LibraryFeature {
     ~MixxxLibraryFeature() override = default;
 
     QVariant title() override;
-    QIcon getIcon() override;
     bool dropAccept(const QList<QUrl>& urls, QObject* pSource) override;
-    bool dragMoveAccept(const QUrl& url) override;
-    TreeItemModel* getChildModel() override;
+    bool dragMoveAccept(const QList<QUrl>& urls) override;
+    TreeItemModel* sidebarModel() const override;
     void bindLibraryWidget(WLibrary* pLibrary,
                     KeyboardEventFilter* pKeyboard) override;
 #ifdef __ENGINEPRIME__
@@ -48,11 +41,16 @@ class MixxxLibraryFeature final : public LibraryFeature {
         return true;
     }
 
+    LibraryTableModel* trackTableModel() const {
+        return m_pLibraryTableModel;
+    }
+
     void searchAndActivate(const QString& query);
 
   public slots:
     void activate() override;
     void activateChild(const QModelIndex& index) override;
+    void slotUpdateTrackCount();
 #ifdef __ENGINEPRIME__
     void onRightClick(const QPoint& globalPos) override;
 #endif
@@ -67,16 +65,17 @@ class MixxxLibraryFeature final : public LibraryFeature {
   private:
     const QString kMissingTitle;
     const QString kHiddenTitle;
-    const QIcon m_icon;
     TrackCollection* const m_pTrackCollection;
 
     QSharedPointer<BaseTrackCache> m_pBaseTrackCache;
     LibraryTableModel* m_pLibraryTableModel;
 
-    TreeItemModel m_childModel;
+    parented_ptr<TreeItemModel> m_pSidebarModel;
 
     DlgMissing* m_pMissingView;
     DlgHidden* m_pHiddenView;
+
+    int m_trackCount;
 
 #ifdef __ENGINEPRIME__
     parented_ptr<QAction> m_pExportLibraryAction;

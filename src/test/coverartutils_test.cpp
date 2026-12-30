@@ -10,13 +10,8 @@
 
 namespace {
 
-const QDir kTestDir(QDir::current().absoluteFilePath("src/test/id3-test-data"));
-const QString kReferencePNGLocationTest(kTestDir.absoluteFilePath("reference_cover.png"));
-const QString kReferenceJPGLocationTest(kTestDir.absoluteFilePath("cover_test.jpg"));
-
-bool isSupportedFileExtension(const QString& fileExtension) {
-    return 0 < SoundSourceProxy::getSupportedFileExtensions().count(fileExtension);
-}
+const QString kReferencePNGLocationTest = QStringLiteral("id3-test-data/reference_cover.png");
+const QString kReferenceJPGLocationTest = QStringLiteral("id3-test-data/cover_test.jpg");
 
 void extractEmbeddedCover(
         const QString& trackLocation,
@@ -37,56 +32,59 @@ class CoverArtUtilTest : public LibraryTest, CoverArtCache {
 };
 
 TEST_F(CoverArtUtilTest, extractEmbeddedCover) {
-    QImage referencePNGImage = QImage(kReferencePNGLocationTest);
-    QImage referenceJPGImage = QImage(kReferenceJPGLocationTest);
+    QImage referencePNGImage = QImage(getTestDir().filePath(kReferencePNGLocationTest));
+    QImage referenceJPGImage = QImage(getTestDir().filePath(kReferenceJPGLocationTest));
 
-    if (isSupportedFileExtension("aiff")) {
-        extractEmbeddedCover(
-                kTestDir.absoluteFilePath("cover-test.aiff"), referencePNGImage);
+    if (SoundSourceProxy::isFileSuffixSupported(QStringLiteral("aiff"))) {
+        extractEmbeddedCover(getTestFile(QStringLiteral(".aiff")), referencePNGImage);
     }
 
-    if (isSupportedFileExtension("flac")) {
-        extractEmbeddedCover(
-                kTestDir.absoluteFilePath("cover-test.flac"), referencePNGImage);
+    if (SoundSourceProxy::isFileSuffixSupported(QStringLiteral("flac"))) {
+        extractEmbeddedCover(getTestFile(QStringLiteral(".flac")), referencePNGImage);
     }
 
-    if (isSupportedFileExtension("m4a")) {
-        extractEmbeddedCover(
-                kTestDir.absoluteFilePath("cover-test-itunes-12.3.0-aac.m4a"), referencePNGImage);
-        extractEmbeddedCover(
-                kTestDir.absoluteFilePath("cover-test-itunes-12.7.0-aac.m4a"), referencePNGImage);
-        extractEmbeddedCover(
-                kTestDir.absoluteFilePath("cover-test-itunes-12.7.0-alac.m4a"), referencePNGImage);
+    if (SoundSourceProxy::isFileSuffixSupported(QStringLiteral("m4a"))) {
+        extractEmbeddedCover(getTestFile(QStringLiteral("-itunes-12.3.0-aac.m4a")),
+                referencePNGImage);
+        extractEmbeddedCover(getTestFile(QStringLiteral("-itunes-12.7.0-aac.m4a")),
+                referencePNGImage);
+        extractEmbeddedCover(getTestFile(QStringLiteral("-itunes-12.7.0-alac.m4a")),
+                referencePNGImage);
     }
 
-    if (isSupportedFileExtension("mp3")) {
+    if (SoundSourceProxy::isFileSuffixSupported(QStringLiteral("m4v"))) {
+        extractEmbeddedCover(getTestFile(QStringLiteral(".m4v")),
+                referencePNGImage);
+    }
+
+    if (SoundSourceProxy::isFileSuffixSupported(QStringLiteral("mp3"))) {
         // PNG
-        extractEmbeddedCover(
-                kTestDir.absoluteFilePath("cover-test-png.mp3"), referencePNGImage);
+        extractEmbeddedCover(getTestFile(QStringLiteral("-png.mp3")),
+                referencePNGImage);
         // JPEG
-        extractEmbeddedCover(
-                kTestDir.absoluteFilePath("cover-test-jpg.mp3"), referenceJPGImage);
+        extractEmbeddedCover(getTestFile(QStringLiteral("-jpg.mp3")),
+                referenceJPGImage);
     }
 
-    if (isSupportedFileExtension("ogg")) {
-        extractEmbeddedCover(
-                kTestDir.absoluteFilePath("cover-test.ogg"), referencePNGImage);
+    if (SoundSourceProxy::isFileSuffixSupported(QStringLiteral("ogg"))) {
+        extractEmbeddedCover(getTestFile(QStringLiteral(".ogg")),
+                referencePNGImage);
     }
 
-    if (isSupportedFileExtension("opus")) {
+    if (SoundSourceProxy::isFileSuffixSupported(QStringLiteral("opus"))) {
         // opus
-        extractEmbeddedCover(
-                kTestDir.absoluteFilePath("cover-test.opus"), referencePNGImage);
+        extractEmbeddedCover(getTestFile(QStringLiteral(".opus")),
+                referencePNGImage);
     }
 
-    if (isSupportedFileExtension("wav")) {
-        extractEmbeddedCover(
-                kTestDir.absoluteFilePath("cover-test.wav"), referencePNGImage);
+    if (SoundSourceProxy::isFileSuffixSupported(QStringLiteral("wav"))) {
+        extractEmbeddedCover(getTestFile(QStringLiteral(".wav")),
+                referencePNGImage);
     }
 
-    if (isSupportedFileExtension("wv")) {
-        extractEmbeddedCover(
-                kTestDir.absoluteFilePath("cover-test.wv"), referencePNGImage);
+    if (SoundSourceProxy::isFileSuffixSupported(QStringLiteral("wv"))) {
+        extractEmbeddedCover(getTestFile(QStringLiteral(".wv")),
+                referencePNGImage);
     }
 }
 
@@ -96,7 +94,7 @@ TEST_F(CoverArtUtilTest, searchImage) {
     ASSERT_TRUE(tempTrackDir.isValid());
     QString trackdir = QString(tempTrackDir.path());
 
-    const QString kTrackLocationTest(kTestDir.absoluteFilePath("cover-test-png.mp3"));
+    const QString kTrackLocationTest(getTestFile(QStringLiteral("-png.mp3")));
 
     TrackPointer pTrack(Track::newTemporary(kTrackLocationTest));
     QList<QFileInfo> covers;
@@ -109,7 +107,11 @@ TEST_F(CoverArtUtilTest, searchImage) {
 
     // Looking for a track with embedded cover.
     pTrack = Track::newTemporary(kTrackLocationTest);
-    EXPECT_TRUE(SoundSourceProxy(pTrack).updateTrackFromSource());
+    EXPECT_EQ(
+            SoundSourceProxy::UpdateTrackFromSourceResult::MetadataImportedAndUpdated,
+            SoundSourceProxy(pTrack).updateTrackFromSource(
+                    SoundSourceProxy::UpdateTrackFromSourceMode::Once,
+                    SyncTrackMetadataParams{}));
     CoverInfo result = pTrack->getCoverInfoWithLocation();
     EXPECT_EQ(result.type, CoverInfo::METADATA);
     EXPECT_EQ(result.source, CoverInfo::GUESSED);
@@ -153,7 +155,7 @@ TEST_F(CoverArtUtilTest, searchImage) {
 
     // looking for cover in an directory with one image will select that one.
     expected2.coverLocation = "foo.jpg";
-    expected2.setImage(QImage(cLoc_foo));
+    expected2.setImageDigest(QImage(cLoc_foo));
     covers << QFileInfo(cLoc_foo);
     CoverInfoRelative res2 = CoverArtUtils::selectCoverArtForTrack(
             mixxx::FileInfo(trackBaseName), trackAlbum, covers);
@@ -221,11 +223,11 @@ TEST_F(CoverArtUtilTest, searchImage) {
         if (cover.baseName() == "other1") {
             expected2.type = CoverInfo::NONE;
             expected2.coverLocation = QString();
-            expected2.setImage();
+            expected2.setImageDigest(QImage());
         } else {
             expected2.type = CoverInfo::FILE;
             expected2.coverLocation = cover.fileName();
-            expected2.setImage(QImage(cover.filePath()));
+            expected2.setImageDigest(QImage(cover.filePath()));
         }
         res2 = CoverArtUtils::selectCoverArtForTrack(
                 mixxx::FileInfo(trackBaseName), trackAlbum, prefCovers);
@@ -253,7 +255,7 @@ TEST_F(CoverArtUtilTest, searchImage) {
 
     res2 = CoverArtUtils::selectCoverArtForTrack(
             mixxx::FileInfo(trackBaseName), trackAlbum, prefCovers);
-    expected2.setImage(QImage(cLoc_coverJPG));
+    expected2.setImageDigest(QImage(cLoc_coverJPG));
     expected2.coverLocation = "cover.JPG";
     EXPECT_EQ(expected2, res2);
 
@@ -270,7 +272,7 @@ TEST_F(CoverArtUtilTest, searchImage) {
     prefCovers.append(QFileInfo(cLoc_albumName));
     res2 = CoverArtUtils::selectCoverArtForTrack(
             mixxx::FileInfo(trackBaseName), trackAlbum, prefCovers);
-    expected2.setImage(QImage(cLoc_albumName));
+    expected2.setImageDigest(QImage(cLoc_albumName));
     expected2.coverLocation = trackAlbum % ".jpg";
     EXPECT_EQ(expected2, res2);
 
@@ -281,7 +283,7 @@ TEST_F(CoverArtUtilTest, searchImage) {
     res2 = CoverArtUtils::selectCoverArtForTrack(
             mixxx::FileInfo(trackBaseName), trackAlbum, prefCovers);
 
-    expected2.setImage(QImage(cLoc_filename));
+    expected2.setImageDigest(QImage(cLoc_filename));
     expected2.coverLocation = trackBaseName % ".jpg";
     EXPECT_EQ(expected2, res2);
 

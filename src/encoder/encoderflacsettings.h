@@ -1,7 +1,7 @@
 #pragma once
 
 #include "encoder/encoderrecordingsettings.h"
-#include "encoder/encoder.h"
+#include "preferences/usersettings.h"
 #include "recording/defs_recording.h"
 
 /// Storage of settings for FLAC encoder
@@ -39,4 +39,10 @@ class EncoderFlacSettings : public EncoderRecordingSettings {
     QList<OptionsGroup> m_radioList;
     QList<int> m_qualList;
     UserSettingsPointer m_pConfig;
+
+  protected:
+    // Provide config to base class
+    UserSettingsPointer getConfig() const override {
+        return m_pConfig;
+    }
 };

@@ -23,7 +23,7 @@
                 <TooltipId>channel_volume</TooltipId>
                 <Handle>knob_volume.png</Handle>
                 <Slider>slider_volume.png</Slider>
-                <Pos>72,55</Pos>
+                <Pos>73,55</Pos>
                 <Horizontal>false</Horizontal>
                 <Connection>
                   <ConfigKey>[Channel1],volume</ConfigKey>
@@ -121,9 +121,10 @@
                 </Connection>
               </PushButton>
               <!-- Play -->
-              <PushButton>
+              <PlayButton>
                 <TooltipId>play_cue_set</TooltipId>
                 <Pos>11,200</Pos>
+                <Group>[Channel1]</Group>
                 <NumberStates>2</NumberStates>
                 <State>
                   <Number>0</Number>
@@ -147,7 +148,7 @@
                   <ConfigKey>[Channel1],play_latched</ConfigKey>
                   <ConnectValueFromWidget>false</ConnectValueFromWidget>
                 </Connection>
-              </PushButton>
+              </PlayButton>
 
               <!-- Play deck 2 -->
               <!-- Play indicator, blinks depending on Cue mode -->
@@ -185,9 +186,10 @@
                 </Connection>
               </PushButton>
               <!-- Play -->
-              <PushButton>
+              <PlayButton>
                 <TooltipId>play_cue_set</TooltipId>
                 <Pos>203,200</Pos>
+                <Group>[Channel2]</Group>
                 <NumberStates>2</NumberStates>
                 <State>
                   <Number>0</Number>
@@ -211,15 +213,16 @@
                   <ConfigKey>[Channel2],play_latched</ConfigKey>
                   <ConnectValueFromWidget>false</ConnectValueFromWidget>
                 </Connection>
-              </PushButton>
+              </PlayButton>
 
               <!--
               **********************************************
               Button- Cue
-              **********************************************
-              -->
-              <PushButton>
+              ********************************************** -->
+              <!-- Deck 1 -->
+              <CueButton>
                 <TooltipId>cue_default_cue_gotoandstop</TooltipId>
+                <Group>[Channel1]</Group>
                 <NumberStates>2</NumberStates>
                 <State>
                   <Number>0</Number>
@@ -245,9 +248,11 @@
                 <Connection>
                   <ConfigKey>[Channel1],cue_indicator</ConfigKey>
                 </Connection>
-              </PushButton>
-              <PushButton>
+              </CueButton>
+              <!-- Deck 2 -->
+              <CueButton>
                 <TooltipId>cue_default_cue_gotoandstop</TooltipId>
+                <Group>[Channel2]</Group>
                 <NumberStates>2</NumberStates>
                 <State>
                   <Number>0</Number>
@@ -273,7 +278,7 @@
                 <Connection>
                   <ConfigKey>[Channel2],cue_indicator</ConfigKey>
                 </Connection>
-              </PushButton>
+              </CueButton>
 
               <!--
               **********************************************
@@ -293,7 +298,7 @@
                   <Pressed>skin:/btn/btn_pfl_overdown.png</Pressed>
                   <Unpressed>skin:/btn/btn_pfl_over.png</Unpressed>
                 </State>
-                <Pos>64,161</Pos>
+                <Pos>65,161</Pos>
                 <Connection>
                   <ConfigKey>[Channel1],pfl</ConfigKey>
                 </Connection>
@@ -323,6 +328,9 @@
               **********************************************
               -->
               <EffectPushButton>
+                <EffectUnitGroup>[EqualizerRack1_[Channel1]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectButtonParameter>3</EffectButtonParameter>
                 <NumberStates>2</NumberStates>
                 <State>
                   <Number>0</Number>
@@ -346,6 +354,9 @@
                 </Connection>
               </EffectPushButton>
               <EffectPushButton>
+                <EffectUnitGroup>[EqualizerRack1_[Channel1]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectButtonParameter>2</EffectButtonParameter>
                 <NumberStates>2</NumberStates>
                 <State>
                   <Number>0</Number>
@@ -369,6 +380,9 @@
                 </Connection>
               </EffectPushButton>
               <EffectPushButton>
+                <EffectUnitGroup>[EqualizerRack1_[Channel1]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectButtonParameter>1</EffectButtonParameter>
                 <NumberStates>2</NumberStates>
                 <State>
                   <Number>0</Number>
@@ -393,6 +407,9 @@
               </EffectPushButton>
 
               <EffectPushButton>
+                <EffectUnitGroup>[EqualizerRack1_[Channel1]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectButtonParameter>3</EffectButtonParameter>
                 <NumberStates>2</NumberStates>
                 <State>
                   <Number>0</Number>
@@ -416,6 +433,9 @@
                 </Connection>
               </EffectPushButton>
               <EffectPushButton>
+                <EffectUnitGroup>[EqualizerRack1_[Channel1]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectButtonParameter>2</EffectButtonParameter>
                 <NumberStates>2</NumberStates>
                 <State>
                   <Number>0</Number>
@@ -439,6 +459,9 @@
                 </Connection>
               </EffectPushButton>
               <EffectPushButton>
+                <EffectUnitGroup>[EqualizerRack1_[Channel1]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectButtonParameter>1</EffectButtonParameter>
                 <NumberStates>2</NumberStates>
                 <State>
                   <Number>0</Number>
@@ -478,48 +501,61 @@
               Text- Clock display
               **********************************************
               -->
-              <Time>
-                <TooltipId>time</TooltipId>
+              <WidgetGroup>
+                <Pos>101,14</Pos>
+                <Size>50f,14f</Size>
+                <Layout>horizontal</Layout>
                 <Style>
-                  QLabel {
-                    font-size: 10px;
-                    font-weight: bold;
-                    background-color: transparent;
-                    color: #191F24;
-                    text-align:center;
+                  WWidgetGroup {
+                    align: center;
                   }
                 </Style>
-                <Pos>113,14</Pos>
-                <CustomFormat>hh:mm</CustomFormat>
-                <ShowSeconds>false</ShowSeconds>
-              </Time>
+                <Children>
+                  <Time>
+                    <TooltipId>time</TooltipId>
+                    <Style>
+                      QLabel {
+                        font-size: 10px;
+                        font-weight: bold;
+                        background-color: transparent;
+                        color: #191F24;
+                        text-align:center;
+                      }
+                    </Style>
+                  </Time>
+                </Children>
+              </WidgetGroup>
 
               <StatusLight>
                 <Pos>113,27</Pos>
-                <TooltipId>audio_latency_usage</TooltipId>
+                <TooltipId>audio_latency_and_overload_indicator</TooltipId>
                 <PathStatusLight>audio_latency/audio_latency_overload.png</PathStatusLight>
                 <PathBack>audio_latency/audio_latency_overload_back.png</PathBack>
                 <Connection>
-                  <ConfigKey>[Master],audio_latency_overload</ConfigKey>
+                  <ConfigKey>[App],audio_latency_overload</ConfigKey>
                 </Connection>
               </StatusLight>
 
-              <VuMeter>
+              <WidgetGroup>
                 <Pos>113,28</Pos>
-                <Style>WVuMeter { background-color: #626f87; }</Style>
-                <TooltipId>audio_latency_usage</TooltipId>
-                <MinimumSize>26,1</MinimumSize>
-                <MaximumSize>26,1</MaximumSize>
-                <PathVu>audio_latency/audio_latency_usage.png</PathVu>
-                <PeakHoldSize>26</PeakHoldSize>
-                <PeakHoldTime>500</PeakHoldTime>
-                <PeakFallTime>50</PeakFallTime>
-                <PeakFallStep>1</PeakFallStep>
-                <Horizontal>true</Horizontal>
-                <Connection>
-                  <ConfigKey>[Master],audio_latency_usage</ConfigKey>
-                </Connection>
-              </VuMeter>
+                <Size>26,2</Size>
+                <Layout>horizontal</Layout>
+                <Children>
+                  <VuMeter>
+                    <TooltipId>audio_latency_and_overload_indicator</TooltipId>
+                    <PathVu>skin:/audio_latency/audio_latency_usage.png</PathVu>
+                    <PathBack>skin:/audio_latency/audio_latency_usage_back.png</PathBack>
+                    <PeakHoldSize>5</PeakHoldSize>
+                    <PeakHoldTime>1000</PeakHoldTime>
+                    <PeakFallTime>100</PeakFallTime>
+                    <PeakFallStep>1</PeakFallStep>
+                    <Horizontal>true</Horizontal>
+                    <Connection>
+                      <ConfigKey>[App],audio_latency_usage</ConfigKey>
+                    </Connection>
+                  </VuMeter>
+                </Children>
+              </WidgetGroup>
 
               <PushButton>
                 <NumberStates>5</NumberStates>
@@ -560,14 +596,72 @@
 
               <!--
               **********************************************
-              RotaryFader- Master gain & balance
+              Button- Toggle Recording / Visual- Recording State
+              **********************************************
+              -->
+              <!--Button as visual indicator for Recording State-->
+              <PushButton>
+              <TooltipId>toggle_recording</TooltipId>
+                <NumberStates>3</NumberStates>
+                <State>
+                  <Number>0</Number>
+                  <Pressed>skin:/btn/btn_record_off.png</Pressed>
+                  <Unpressed>skin:/btn/btn_record_off.png</Unpressed>
+                </State>
+                  <State>
+                  <Number>1</Number>
+                  <Pressed>skin:/btn/btn_record_ready.png</Pressed>
+                  <Unpressed>skin:/btn/btn_record_ready.png</Unpressed>
+                </State>
+                <State>
+                  <Number>2</Number>
+                  <Pressed>skin:/btn/btn_record_on.png</Pressed>
+                  <Unpressed>skin:/btn/btn_record_on.png</Unpressed>
+                </State>
+                <Pos>214,18</Pos>
+                <Connection>
+                  <ConfigKey>[Recording],toggle_recording</ConfigKey>
+                  <EmitOnDownPress>true</EmitOnDownPress>
+                  <ButtonState>LeftButton</ButtonState>
+                </Connection>
+                <Connection>
+                  <ConfigKey>[Recording],status</ConfigKey>
+                </Connection>
+              </PushButton>
+
+               <!--
+              **********************************************
+              Text- Recording Duration
+              **********************************************
+              -->
+              <RecordingDuration>
+                <Style>
+                  QLabel {
+                    font-size: 9px;
+                    font-weight: bold;
+                    background-color: transparent;
+                    color: #191F24;
+                    text-align:center;
+                  }
+                </Style>
+                <ObjectName>RecDuration</ObjectName>
+                <TooltipId>recording_duration</TooltipId>
+                <Pos>212,8</Pos>
+                <Size>34f,9f</Size>
+                <InactiveText>--:--</InactiveText>
+                <Alignment>center</Alignment>
+              </RecordingDuration>
+
+              <!--
+              **********************************************
+              RotaryFader- Main gain & balance
               **********************************************
               -->
               <Knob>
-                <TooltipId>master_gain</TooltipId>
+                <TooltipId>main_gain</TooltipId>
                 <NumberStates>64</NumberStates>
                 <Path>knobs/knob_rotary_s%1.png</Path>
-                <Pos>164,15</Pos>
+                <Pos>151,15</Pos>
                 <Connection>
                   <ConfigKey>[Master],gain</ConfigKey>
                 </Connection>
@@ -576,7 +670,7 @@
                 <TooltipId>balance</TooltipId>
                 <NumberStates>64</NumberStates>
                 <Path>knobs/knob_rotary_s%1.png</Path>
-                <Pos>197,15</Pos>
+                <Pos>184,15</Pos>
                 <Connection>
                   <ConfigKey>[Master],balance</ConfigKey>
                 </Connection>
@@ -645,6 +739,9 @@
                 </Connection>
               </Knob>
               <EffectParameterKnob>
+                <EffectUnitGroup>[EqualizerRack1_[Channel1]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectParameter>3</EffectParameter>
                 <NumberStates>64</NumberStates>
                 <Path>knobs/knob_rotary_s%1.png</Path>
                 <Pos>32,76</Pos>
@@ -657,6 +754,9 @@
                 </Connection>
               </EffectParameterKnob>
               <EffectParameterKnob>
+                <EffectUnitGroup>[EqualizerRack1_[Channel1]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectParameter>2</EffectParameter>
                 <NumberStates>64</NumberStates>
                 <Path>knobs/knob_rotary_s%1.png</Path>
                 <Pos>32,105</Pos>
@@ -669,6 +769,9 @@
                 </Connection>
               </EffectParameterKnob>
               <EffectParameterKnob>
+                <EffectUnitGroup>[EqualizerRack1_[Channel1]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectParameter>1</EffectParameter>
                 <NumberStates>64</NumberStates>
                 <Path>knobs/knob_rotary_s%1.png</Path>
                 <Pos>32,134</Pos>
@@ -685,15 +788,18 @@
                 <TooltipId>pregain</TooltipId>
                 <NumberStates>64</NumberStates>
                 <Path>knobs/knob_rotary_s%1.png</Path>
-                <Pos>196,47</Pos>
+                <Pos>197,47</Pos>
                 <Connection>
                   <ConfigKey>[Channel2],pregain</ConfigKey>
                 </Connection>
               </Knob>
               <EffectParameterKnob>
+                <EffectUnitGroup>[EqualizerRack1_[Channel2]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectParameter>3</EffectParameter>
                 <NumberStates>64</NumberStates>
                 <Path>knobs/knob_rotary_s%1.png</Path>
-                <Pos>196,76</Pos>
+                <Pos>197,76</Pos>
                 <Connection>
                   <ConfigKey>[EqualizerRack1_[Channel2]_Effect1],parameter3</ConfigKey>
                 </Connection>
@@ -703,10 +809,13 @@
                 </Connection>
               </EffectParameterKnob>
               <EffectParameterKnob>
+                <EffectUnitGroup>[EqualizerRack1_[Channel2]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectParameter>2</EffectParameter>
                 <TooltipId>filterMid</TooltipId>
                 <NumberStates>64</NumberStates>
                 <Path>knobs/knob_rotary_s%1.png</Path>
-                <Pos>196,105</Pos>
+                <Pos>197,105</Pos>
                 <Connection>
                   <ConfigKey>[EqualizerRack1_[Channel2]_Effect1],parameter2</ConfigKey>
                 </Connection>
@@ -716,10 +825,13 @@
                 </Connection>
               </EffectParameterKnob>
               <EffectParameterKnob>
+                <EffectUnitGroup>[EqualizerRack1_[Channel2]]</EffectUnitGroup>
+                <Effect>1</Effect>
+                <EffectParameter>1</EffectParameter>
                 <TooltipId>filterLow</TooltipId>
                 <NumberStates>64</NumberStates>
                 <Path>knobs/knob_rotary_s%1.png</Path>
-                <Pos>196,134</Pos>
+                <Pos>197,134</Pos>
                 <Connection>
                   <ConfigKey>[EqualizerRack1_[Channel2]_Effect1],parameter1</ConfigKey>
                 </Connection>
@@ -734,101 +846,124 @@
               Visual - Volume level display
               **********************************************
               -->
-              <VuMeter>
-                <TooltipId>channel_VuMeter</TooltipId>
-                <PathVu>skin:/style/volume_display_over.png</PathVu>
-                <PathBack>skin:/style/volume_display.png</PathBack>
+              <WidgetGroup>
                 <Pos>107,76</Pos>
-                <Horizontal>false</Horizontal>
-                <PeakHoldSize>5</PeakHoldSize>
-                <PeakHoldTime>500</PeakHoldTime>
-                <PeakFallTime>50</PeakFallTime>
-                <PeakFallStep>2</PeakFallStep>
-                <Connection>
-                  <ConfigKey>[Channel1],VuMeter</ConfigKey>
-                </Connection>
-              </VuMeter>
-              <VuMeter>
-                <TooltipId>channel_VuMeter</TooltipId>
-                <PathVu>skin:/style/volume_display_over.png</PathVu>
-                <PathBack>skin:/style/volume_display.png</PathBack>
+                <Size>5f,81f</Size>
+                <Layout>horizontal</Layout>
+                <Children>
+                  <VuMeter>
+                    <TooltipId>channel_VuMeter</TooltipId>
+                    <PathVu>skin:/style/volume_display_over.png</PathVu>
+                    <PathBack>skin:/style/volume_display.png</PathBack>
+                    <Horizontal>false</Horizontal>
+                    <PeakHoldSize>5</PeakHoldSize>
+                    <PeakHoldTime>500</PeakHoldTime>
+                    <PeakFallTime>50</PeakFallTime>
+                    <PeakFallStep>2</PeakFallStep>
+                    <Channel>1</Channel>
+                    <Connection>
+                      <ConfigKey>[Channel1],vu_meter</ConfigKey>
+                    </Connection>
+                  </VuMeter>
+                </Children>
+              </WidgetGroup>
+              <WidgetGroup>
                 <Pos>143,76</Pos>
-                <Horizontal>false</Horizontal>
-                <PeakHoldSize>5</PeakHoldSize>
-                <PeakHoldTime>500</PeakHoldTime>
-                <PeakFallTime>50</PeakFallTime>
-                <PeakFallStep>2</PeakFallStep>
-                <Connection>
-                  <ConfigKey>[Channel2],VuMeter</ConfigKey>
-                </Connection>
-              </VuMeter>
-
-              <VuMeter>
-                <TooltipId>master_VuMeterL</TooltipId>
-                <PathVu>skin:/style/volume_display_master_over.png</PathVu>
-                <PathBack>skin:/style/volume_display_master.png</PathBack>
+                <Size>5f,81f</Size>
+                <Layout>horizontal</Layout>
+                <Children>
+                  <VuMeter>
+                    <TooltipId>channel_VuMeter</TooltipId>
+                    <PathVu>skin:/style/volume_display_over.png</PathVu>
+                    <PathBack>skin:/style/volume_display.png</PathBack>
+                    <Horizontal>false</Horizontal>
+                    <PeakHoldSize>5</PeakHoldSize>
+                    <PeakHoldTime>500</PeakHoldTime>
+                    <PeakFallTime>50</PeakFallTime>
+                    <PeakFallStep>2</PeakFallStep>
+                    <Connection>
+                      <ConfigKey>[Channel2],vu_meter</ConfigKey>
+                    </Connection>
+                  </VuMeter>
+                </Children>
+              </WidgetGroup>
+              <WidgetGroup>
                 <Pos>122,76</Pos>
-                <PeakHoldSize>5</PeakHoldSize>
-                <PeakHoldTime>500</PeakHoldTime>
-                <PeakFallTime>50</PeakFallTime>
-                <PeakFallStep>2</PeakFallStep>
-                <Connection>
-                  <ConfigKey>[Master],VuMeterL</ConfigKey>
-                </Connection>
-              </VuMeter>
-              <VuMeter>
-                <TooltipId>master_VuMeterR</TooltipId>
-                <PathVu>skin:/style/volume_display_master_over.png</PathVu>
-                <PathBack>skin:/style/volume_display_master.png</PathBack>
+                <Size>5f,81f</Size>
+                <Layout>horizontal</Layout>
+                <Children>
+                  <VuMeter>
+                    <TooltipId>main_VuMeterL</TooltipId>
+                    <PathVu>skin:/style/volume_display_main_over.png</PathVu>
+                    <PathBack>skin:/style/volume_display_main.png</PathBack>
+                    <PeakHoldSize>5</PeakHoldSize>
+                    <PeakHoldTime>500</PeakHoldTime>
+                    <PeakFallTime>50</PeakFallTime>
+                    <PeakFallStep>2</PeakFallStep>
+                    <Connection>
+                      <ConfigKey>[Main],vu_meter_left</ConfigKey>
+                    </Connection>
+                  </VuMeter>
+                </Children>
+              </WidgetGroup>
+              <WidgetGroup>
                 <Pos>128,76</Pos>
-                <PeakHoldSize>5</PeakHoldSize>
-                <PeakHoldTime>500</PeakHoldTime>
-                <PeakFallTime>50</PeakFallTime>
-                <PeakFallStep>2</PeakFallStep>
-                <Connection>
-                  <ConfigKey>[Master],VuMeterR</ConfigKey>
-                </Connection>
-              </VuMeter>
-
+                <Size>5f,81f</Size>
+                <Layout>horizontal</Layout>
+                <Children>
+                  <VuMeter>
+                    <TooltipId>main_VuMeterR</TooltipId>
+                    <PathVu>skin:/style/volume_display_main_over.png</PathVu>
+                    <PathBack>skin:/style/volume_display_main.png</PathBack>
+                    <PeakHoldSize>5</PeakHoldSize>
+                    <PeakHoldTime>500</PeakHoldTime>
+                    <PeakFallTime>50</PeakFallTime>
+                    <PeakFallStep>2</PeakFallStep>
+                    <Connection>
+                      <ConfigKey>[Main],vu_meter_right</ConfigKey>
+                    </Connection>
+                  </VuMeter>
+                </Children>
+              </WidgetGroup>
               <!--
               **********************************************
               Visual- Volume peak indicator
               **********************************************
               -->
               <StatusLight>
-                <TooltipId>channel_PeakIndicator</TooltipId>
+                <TooltipId>channel_peak_indicator</TooltipId>
                 <PathStatusLight>skin:/style/volume_clipping_over.png</PathStatusLight>
                 <PathBack>skin:/style/volume_clipping.png</PathBack>
                 <Pos>107,57</Pos>
                 <Connection>
-                  <ConfigKey>[Channel1],PeakIndicator</ConfigKey>
+                  <ConfigKey>[Channel1],peak_indicator</ConfigKey>
                 </Connection>
               </StatusLight>
               <StatusLight>
-                <TooltipId>channel_PeakIndicator</TooltipId>
+                <TooltipId>channel_peak_indicator</TooltipId>
                 <PathStatusLight>skin:/style/volume_clipping_over.png</PathStatusLight>
                 <PathBack>skin:/style/volume_clipping.png</PathBack>
                 <Pos>143,57</Pos>
                 <Connection>
-                  <ConfigKey>[Channel2],PeakIndicator</ConfigKey>
+                  <ConfigKey>[Channel2],peak_indicator</ConfigKey>
                 </Connection>
               </StatusLight>
               <StatusLight>
-                <TooltipId>master_PeakIndicatorL</TooltipId>
-                <PathStatusLight>skin:/style/volume_clipping_master_over.png</PathStatusLight>
-                <PathBack>skin:/style/volume_clipping_master.png</PathBack>
+                <TooltipId>main_peak_indicator_left</TooltipId>
+                <PathStatusLight>skin:/style/volume_clipping_main_over.png</PathStatusLight>
+                <PathBack>skin:/style/volume_clipping_main.png</PathBack>
                 <Pos>122,57</Pos>
                 <Connection>
-                  <ConfigKey>[Master],PeakIndicatorL</ConfigKey>
+                  <ConfigKey>[Main],peak_indicator_left</ConfigKey>
                 </Connection>
               </StatusLight>
               <StatusLight>
-                <TooltipId>master_PeakIndicatorR</TooltipId>
-                <PathStatusLight>skin:/style/volume_clipping_master_over.png</PathStatusLight>
-                <PathBack>skin:/style/volume_clipping_master.png</PathBack>
+                <TooltipId>main_peak_indicator_right</TooltipId>
+                <PathStatusLight>skin:/style/volume_clipping_main_over.png</PathStatusLight>
+                <PathBack>skin:/style/volume_clipping_main.png</PathBack>
                 <Pos>128,57</Pos>
                 <Connection>
-                  <ConfigKey>[Master],PeakIndicatorR</ConfigKey>
+                  <ConfigKey>[Main],peak_indicator_right</ConfigKey>
                 </Connection>
               </StatusLight>
             </Children>

@@ -43,9 +43,12 @@
 	02111-1307, USA or point your web browser to http://www.gnu.org.
 */
 
-#include "basics.h"
-
 #include "Reverb.h"
+
+#include <cmath>
+#include "basics.h"
+#include "dsp/FPTruncateMode.h"
+
 //#include "Descriptor.h"
 
 #if 0
@@ -447,14 +450,14 @@ void MixxxPlateX2::processBuffer(const sample_t* in, sample_t* out, const uint f
     double damp = exp(-M_PI * (.0005+.9995*dampingParam));
     tank.damping[0].set(damp);
     tank.damping[1].set(damp);
-    RampingValue<sample_t> send(pow(currentSend, 1.53), previousSend, frames);
+    RampingValue<sample_t> send(pow(previousSend, 1.53), pow(currentSend, 1.53), frames);
 
     // the modulated lattices interpolate, which needs truncated float
     DSP::FPTruncateMode _truncate;
 
     // loop through the buffer, processing each sample
     for (uint i = 0; i + 1 < frames; i += 2) {
-        sample_t mono_sample = send.getNext() * (in[i] + in[i + 1]) / 2;
+        sample_t mono_sample = send.getNth(i / 2) * (in[i] + in[i + 1]) / 2;
         PlateStub::process(mono_sample, decay, &out[i], &out[i+1]);
     }
  }

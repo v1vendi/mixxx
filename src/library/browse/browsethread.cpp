@@ -1,6 +1,5 @@
 #include "library/browse/browsethread.h"
 
-#include <QDateTime>
 #include <QDirIterator>
 #include <QStringList>
 #include <QtDebug>
@@ -8,9 +7,12 @@
 #include "library/browse/browsetablemodel.h"
 #include "moc_browsethread.cpp"
 #include "sources/soundsourceproxy.h"
-#include "track/track.h"
 #include "util/datetime.h"
 #include "util/trace.h"
+
+namespace {
+constexpr int kRowBatchSize = 10;
+} // namespace
 
 QWeakPointer<BrowseThread> BrowseThread::m_weakInstanceRef;
 static QMutex s_Mutex;
@@ -134,11 +136,14 @@ void BrowseThread::populateModel() {
     // see signal/slot connection in BrowseTableModel
     emit clearModel(thisModelObserver);
 
-    QList< QList<QStandardItem*> > rows;
+    QList<QList<QStandardItem*>> rows;
+    rows.reserve(kRowBatchSize);
+    QList<QStandardItem*> row_data;
+    row_data.reserve(NUM_COLUMNS);
 
     int row = 0;
     // Iterate over the files
-    while (fileIt.hasNext()) {
+    while (!m_bStopThread && fileIt.hasNext()) {
         // If a user quickly jumps through the folders
         // the current task becomes "dirty"
         m_path_mutex.lock();
@@ -151,8 +156,6 @@ void BrowseThread::populateModel() {
             return;
         }
 
-        QList<QStandardItem*> row_data;
-
         QStandardItem* item = new QStandardItem("0");
         item->setData("0", Qt::UserRole);
         row_data.insert(COLUMN_PREVIEW, item);
@@ -162,22 +165,38 @@ void BrowseThread::populateModel() {
                 thisPath.token());
         {
             mixxx::TrackMetadata trackMetadata;
+            // Both resetMissingTagMetadata = false/true have the same effect
+            constexpr auto resetMissingTagMetadata = false;
             SoundSourceProxy::importTrackMetadataAndCoverImageFromFile(
                     fileAccess,
                     &trackMetadata,
-                    nullptr);
+                    nullptr,
+                    resetMissingTagMetadata);
 
+            // Note: ProxyTrackModel uses Qt::UserRole for sorting which supports
+            // int, double, QString, QDateTime etc. so make sure that the data
+            // stored in Qt::UserRole will result in reasonable sorting.
             item = new QStandardItem(fileAccess.info().fileName());
             item->setToolTip(item->text());
             item->setData(item->text(), Qt::UserRole);
             row_data.insert(COLUMN_FILENAME, item);
 
-            item = new QStandardItem(trackMetadata.getTrackInfo().getArtist());
+            QString artist = trackMetadata.getTrackInfo().getArtist();
+            QString title = trackMetadata.getTrackInfo().getTitle();
+            if (artist.isEmpty() && title.isEmpty()) {
+                if (trackMetadata.refTrackInfo().parseArtistTitleFromFileName(
+                            fileAccess.info().fileName(), true)) {
+                    artist = trackMetadata.getTrackInfo().getArtist();
+                    title = trackMetadata.getTrackInfo().getTitle();
+                }
+            }
+
+            item = new QStandardItem(artist);
             item->setToolTip(item->text());
             item->setData(item->text(), Qt::UserRole);
             row_data.insert(COLUMN_ARTIST, item);
 
-            item = new QStandardItem(trackMetadata.getTrackInfo().getTitle());
+            item = new QStandardItem(title);
             item->setToolTip(item->text());
             item->setData(item->text(), Qt::UserRole);
             row_data.insert(COLUMN_TITLE, item);
@@ -226,10 +245,11 @@ void BrowseThread::populateModel() {
 
             item = new QStandardItem(trackMetadata.getTrackInfo().getBpmText());
             item->setToolTip(item->text());
-            item->setData(trackMetadata.getTrackInfo().getBpm().getValue(), Qt::UserRole);
+            const mixxx::Bpm bpm = trackMetadata.getTrackInfo().getBpm();
+            item->setData(bpm.isValid() ? bpm.value() : mixxx::Bpm::kValueUndefined, Qt::UserRole);
             row_data.insert(COLUMN_BPM, item);
 
-            item = new QStandardItem(trackMetadata.getTrackInfo().getKey());
+            item = new QStandardItem(trackMetadata.getTrackInfo().getKeyText());
             item->setToolTip(item->text());
             item->setData(item->text(), Qt::UserRole);
             row_data.insert(COLUMN_KEY, item);
@@ -284,23 +304,25 @@ void BrowseThread::populateModel() {
             item = new QStandardItem(
                     mixxx::ReplayGain::ratioToString(replayGain.getRatio()));
             item->setToolTip(item->text());
-            item->setData(item->text(), Qt::UserRole);
+            item->setData(replayGain.getRatio(), Qt::UserRole);
             row_data.insert(COLUMN_REPLAYGAIN, item);
         }
 
         rows.append(row_data);
+        row_data.clear();
         ++row;
         // If 10 tracks have been analyzed, send it to GUI
         // Will limit GUI freezing
-        if (row % 10 == 0) {
+        if (row % kRowBatchSize == 0) {
             // this is a blocking operation
             emit rowsAppended(rows, thisModelObserver);
-            qDebug() << "Append " << rows.count() << " from " << fileAccess.info();
+            qDebug() << "Append" << rows.count() << "tracks from "
+                     << thisPath.info().locationPath();
             rows.clear();
         }
-        // Sleep additionally for 10ms which prevents us from GUI freezes
+        // Sleep additionally for 20ms which prevents us from GUI freezes
         msleep(20);
     }
     emit rowsAppended(rows, thisModelObserver);
-    qDebug() << "Append last " << rows.count();
+    qDebug() << "Append last" << rows.count() << "tracks from" << thisPath.info().locationPath();
 }

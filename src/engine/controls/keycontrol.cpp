@@ -7,105 +7,120 @@
 #include "control/controlpotmeter.h"
 #include "control/controlproxy.h"
 #include "control/controlpushbutton.h"
+#include "engine/defs_keylock.h"
 #include "engine/enginebuffer.h"
+#include "mixer/playermanager.h"
 #include "moc_keycontrol.cpp"
 #include "track/keyutils.h"
 
-//static const double kLockOriginalKey = 0;
-static const double kLockCurrentKey = 1;
-static const double kKeepUnlockedKey = 1;
+constexpr bool kEnableDebugOutput = false;
 
 KeyControl::KeyControl(const QString& group,
         UserSettingsPointer pConfig)
-        : EngineControl(group, pConfig) {
+        : EngineControl(group, pConfig),
+          // pitch is the distance to the original pitch in semitones
+          // knob in semitones; 9.4 ct per midi step allowOutOfBounds = true;
+          m_pPitch(std::make_unique<ControlPotmeter>(
+                  ConfigKey(group, "pitch"), -6.0, 6.0, true)),
+          // pitch_adjust is the distance to the linear pitch in semitones
+          // set by the speed slider or to the locked key.
+          // pitch_adjust knob in semitones; 4.7 ct per midi step; allowOutOfBounds = true;
+          m_pPitchAdjust(std::make_unique<ControlPotmeter>(
+                  ConfigKey(group, "pitch_adjust"), -3.0, 3.0, true)),
+          m_pButtonSyncKey(std::make_unique<ControlPushButton>(
+                  ConfigKey(group, "sync_key"))),
+          m_pButtonResetKey(std::make_unique<ControlPushButton>(
+                  ConfigKey(group, "reset_key"))),
+          m_keylockMode(std::make_unique<ControlPushButton>(ConfigKey(group, "keylockMode"))),
+          m_keyunlockMode(std::make_unique<ControlPushButton>(ConfigKey(group, "keyunlockMode"))),
+          m_pFileKey(std::make_unique<ControlObject>(ConfigKey(group, "file_key"))),
+          m_pEngineKey(std::make_unique<ControlObject>(ConfigKey(group, "key"))),
+          m_pEngineKeyDistance(std::make_unique<ControlPotmeter>(
+                  ConfigKey(group, "visual_key_distance"), -0.5, 0.5)) {
     m_pitchRateInfo.pitchRatio = 1.0;
     m_pitchRateInfo.tempoRatio = 1.0;
     m_pitchRateInfo.pitchTweakRatio = 1.0;
     m_pitchRateInfo.keylock = false;
 
-    // pitch is the distance to the original pitch in semitones
-    // knob in semitones; 9.4 ct per midi step allowOutOfBounds = true;
-    m_pPitch = new ControlPotmeter(ConfigKey(group, "pitch"), -6.0, 6.0, true);
     // Coarse adjust by full semitone steps.
     m_pPitch->setStepCount(12);
     // Fine adjust with semitone / 10 = 10 ct;.
     m_pPitch->setSmallStepCount(120);
-    connect(m_pPitch, &ControlObject::valueChanged,
-            this, &KeyControl::slotPitchChanged,
-            Qt::DirectConnection);
 
-    // pitch_adjust is the distance to the linear pitch in semitones
-    // set by the speed slider or to the locked key.
-    // pitch_adjust knob in semitones; 4.7 ct per midi step; allowOutOfBounds = true;
-    m_pPitchAdjust = new ControlPotmeter(ConfigKey(group, "pitch_adjust"), -3.0, 3.0, true);
     // Coarse adjust by full semitone steps.
     m_pPitchAdjust->setStepCount(6);
     // Fine adjust with semitone / 10 = 10 ct;.
     m_pPitchAdjust->setSmallStepCount(60);
-    connect(m_pPitchAdjust, &ControlObject::valueChanged,
-            this, &KeyControl::slotPitchAdjustChanged,
+
+    m_keylockMode->setButtonMode(mixxx::control::ButtonMode::Toggle);
+
+    m_keyunlockMode->setButtonMode(mixxx::control::ButtonMode::Toggle);
+
+    connect(m_pPitch.get(),
+            &ControlObject::valueChanged,
+            this,
+            &KeyControl::slotPitchChanged,
             Qt::DirectConnection);
 
-    m_pButtonSyncKey = new ControlPushButton(ConfigKey(group, "sync_key"));
-    connect(m_pButtonSyncKey, &ControlObject::valueChanged,
-            this, &KeyControl::slotSyncKey,
+    connect(m_pPitchAdjust.get(),
+            &ControlObject::valueChanged,
+            this,
+            &KeyControl::slotPitchAdjustChanged,
             Qt::DirectConnection);
 
-    m_pButtonResetKey = new ControlPushButton(ConfigKey(group, "reset_key"));
-    connect(m_pButtonResetKey, &ControlObject::valueChanged,
-            this, &KeyControl::slotResetKey,
+    connect(m_pButtonSyncKey.get(),
+            &ControlObject::valueChanged,
+            this,
+            &KeyControl::slotSyncKey,
             Qt::DirectConnection);
 
-    m_pFileKey = new ControlObject(ConfigKey(group, "file_key"));
-    connect(m_pFileKey, &ControlObject::valueChanged,
-            this, &KeyControl::slotFileKeyChanged,
+    connect(m_pButtonResetKey.get(),
+            &ControlObject::valueChanged,
+            this,
+            &KeyControl::slotResetKey,
             Qt::DirectConnection);
 
-    m_pEngineKey = new ControlObject(ConfigKey(group, "key"));
-    connect(m_pEngineKey, &ControlObject::valueChanged,
-            this, &KeyControl::slotSetEngineKey,
+    connect(m_pFileKey.get(),
+            &ControlObject::valueChanged,
+            this,
+            &KeyControl::slotFileKeyChanged,
             Qt::DirectConnection);
 
-    m_pEngineKeyDistance = new ControlPotmeter(ConfigKey(group, "visual_key_distance"),
-                                               -0.5, 0.5);
-    connect(m_pEngineKeyDistance, &ControlObject::valueChanged,
-            this, &KeyControl::slotSetEngineKeyDistance,
+    connect(m_pEngineKey.get(),
+            &ControlObject::valueChanged,
+            this,
+            &KeyControl::slotSetEngineKey,
             Qt::DirectConnection);
 
-    m_keylockMode = new ControlPushButton(ConfigKey(group, "keylockMode"));
-    m_keylockMode->setButtonMode(ControlPushButton::TOGGLE);
-
-    m_keyunlockMode = new ControlPushButton(ConfigKey(group, "keyunlockMode"));
-    m_keyunlockMode->setButtonMode(ControlPushButton::TOGGLE);
+    connect(m_pEngineKeyDistance.get(),
+            &ControlObject::valueChanged,
+            this,
+            &KeyControl::slotSetEngineKeyDistance,
+            Qt::DirectConnection);
 
     // In case of vinyl control "rate_ratio" is a filtered mean value for display
     m_pRateRatio = make_parented<ControlProxy>(ConfigKey(group, "rate_ratio"), this);
     m_pRateRatio->connectValueChanged(this, &KeyControl::slotRateChanged,
             Qt::DirectConnection);
 
-    m_pVCEnabled = new ControlProxy(group, "vinylcontrol_enabled", this);
-    m_pVCEnabled->connectValueChanged(this, &KeyControl::slotRateChanged,
-            Qt::DirectConnection);
+#ifdef __VINYLCONTROL__
+    // VinylControl is only available on main decks
+    if (PlayerManager::isDeckGroup(group)) {
+        m_pVCEnabled = make_parented<ControlProxy>(group, "vinylcontrol_enabled", this);
+        m_pVCEnabled->connectValueChanged(this, &KeyControl::slotRateChanged, Qt::DirectConnection);
 
-    m_pVCRate = new ControlProxy(group, "vinylcontrol_rate", this);
-    m_pVCRate->connectValueChanged(this, &KeyControl::slotRateChanged,
-                Qt::DirectConnection);
+        m_pVCRate = make_parented<ControlProxy>(group, "vinylcontrol_rate", this);
+        m_pVCRate->connectValueChanged(this, &KeyControl::slotRateChanged, Qt::DirectConnection);
+    }
+#endif
 
-    m_pKeylock = new ControlProxy(group, "keylock", this);
+    m_pKeylock = make_parented<ControlProxy>(group, "keylock", this);
     m_pKeylock->connectValueChanged(this, &KeyControl::slotRateChanged,
             Qt::DirectConnection);
-}
 
-KeyControl::~KeyControl() {
-    delete m_pPitch;
-    delete m_pPitchAdjust;
-    delete m_pButtonSyncKey;
-    delete m_pButtonResetKey;
-    delete m_pFileKey;
-    delete m_pEngineKey;
-    delete m_pEngineKeyDistance;
-    delete m_keylockMode;
-    delete m_keyunlockMode;
+    // m_pitchRateInfo members are initialized with default values, only keylock
+    // is persistent and needs to be updated from config
+    m_pitchRateInfo.keylock = m_pKeylock->toBool();
 }
 
 KeyControl::PitchTempoRatio KeyControl::getPitchTempoRatio() {
@@ -132,13 +147,11 @@ void KeyControl::slotRateChanged() {
     updateRate();
 }
 
+/// This is called when rate_ratio, vinylcontrol_rate, vinylcontrol_enabled or
+/// keylock are changed, but also when EngineBuffer::processTrackLocked requests
+/// m_pitchRateInfo struct while rate, pitch or pitch_adjust were just updated.
 void KeyControl::updateRate() {
-    //qDebug() << "KeyControl::slotRateChanged 1" << m_pitchRateInfo.pitchRatio;
-
-    // If rate is not 1.0 then we have to try and calculate the octave change
-    // caused by it.
-
-    if(m_pVCEnabled->toBool()) {
+    if (m_pVCEnabled && m_pVCRate && m_pVCEnabled->toBool()) {
         m_pitchRateInfo.tempoRatio = m_pVCRate->get();
     } else {
         m_pitchRateInfo.tempoRatio = m_pRateRatio->get();
@@ -150,6 +163,16 @@ void KeyControl::updateRate() {
         return;
     }
 
+    if constexpr (kEnableDebugOutput) {
+        qDebug() << "   .";
+        qDebug() << "   KeyControl::updateRate";
+        qDebug() << "   |  tempoRatio     " << m_pitchRateInfo.tempoRatio;
+        qDebug() << "   |  pitchRatio     " << m_pitchRateInfo.pitchRatio;
+        qDebug() << "   |  pitchTweakRatio" << m_pitchRateInfo.pitchTweakRatio;
+        qDebug() << "   |  keyLock " << m_pitchRateInfo.keylock << ">>"
+                 << m_pKeylock->toBool();
+        qDebug() << "   |";
+    }
 
     // |-----------------------|-----------------|
     //   SpeedSliderPitchRatio   pitchTweakRatio
@@ -167,59 +190,124 @@ void KeyControl::updateRate() {
             m_pitchRateInfo.pitchRatio / m_pitchRateInfo.pitchTweakRatio;
 
     if (m_pKeylock->toBool()) {
-        if (!m_pitchRateInfo.keylock) {
-            // Enabling Keylock
-            if (m_keylockMode->get() == kLockCurrentKey) {
+        if (!m_pitchRateInfo.keylock) {                    // Enabling keylock
+            if (m_keylockMode->get() ==
+                    static_cast<double>(KeylockMode::LockCurrentKey)) {
                 // Lock at current pitch
                 speedSliderPitchRatio = m_pitchRateInfo.tempoRatio;
-            } else {
-                // kOffsetScaleLockOriginalKey
-                // Lock at original track pitch
+                if constexpr (kEnableDebugOutput) {
+                    qDebug() << "   LOCKING current key";
+                    qDebug() << "   | speedSliderPitchRatio = tempoRatio ="
+                             << speedSliderPitchRatio;
+                    qDebug() << "   |";
+                }
+            } else { // Lock at original track pitch, reset pitch_adjust
                 speedSliderPitchRatio = 1.0;
+                m_pitchRateInfo.pitchTweakRatio = 1.0;
+                m_pPitchAdjust->set(0);
+                if constexpr (kEnableDebugOutput) {
+                    qDebug() << "   LOCK original key, reset pitch_adjust";
+                    qDebug() << "   | speedSliderPitchRatio =" << speedSliderPitchRatio;
+                    qDebug() << "   | pitchTweakRatio       =" << m_pitchRateInfo.pitchTweakRatio;
+                    qDebug() << "   |";
+                }
             }
             m_pitchRateInfo.keylock = true;
+        } else { // Key already locked, nothing to do
+            if constexpr (kEnableDebugOutput) {
+                qDebug() << "   LOCKED";
+                qDebug() << "   | speedSliderPitchRatio =";
+                qDebug() << "   |   pitchRatio       " << m_pitchRateInfo.pitchRatio;
+                qDebug() << "   |   / pitchTweakRatio" << m_pitchRateInfo.pitchTweakRatio;
+                qDebug() << "   | =" << qSetRealNumberPrecision(18) << speedSliderPitchRatio;
+                qDebug() << "   |";
+            }
         }
-    } else {
-        // !bKeylock
-        if (m_pitchRateInfo.keylock) {
-            // Disabling Keylock
-            // If "Keep unlocked key" is enabled
-            if (m_keyunlockMode->get() == kKeepUnlockedKey) {
-                // don't reset to linear pitch, instead adopt speedSliderPitchRatio
-                // change as pitchTweakRatio
+    } else {                           // !m_pKeylock
+        if (m_pitchRateInfo.keylock) { // Disabling Keylock
+            if (m_keyunlockMode->get() == static_cast<double>(KeyunlockMode::KeepLockedKey)) {
+                // adopt speedSliderPitchRatio change as pitchTweakRatio
                 m_pitchRateInfo.pitchTweakRatio *=
                         (speedSliderPitchRatio / m_pitchRateInfo.tempoRatio);
+                if constexpr (kEnableDebugOutput) {
+                    qDebug() << "   UNLOCKING keep current key";
+                    qDebug() << "   | speedSliderPitchRatio =";
+                    qDebug() << "   |   pitchRatio       " << m_pitchRateInfo.pitchRatio;
+                    qDebug() << "   |   / pitchTweakRatio" << m_pitchRateInfo.pitchTweakRatio;
+                    qDebug() << "   | =" << qSetRealNumberPrecision(18) << speedSliderPitchRatio;
+                    qDebug() << "   |";
+                    qDebug() << "   | pitchTweakRatio *=";
+                    qDebug() << "   |   speedSliderPitchRatio" << speedSliderPitchRatio;
+                    qDebug() << "   |   / tempoRatio        " << m_pitchRateInfo.tempoRatio;
+                    qDebug() << "   | =" << qSetRealNumberPrecision(18)
+                             << m_pitchRateInfo.pitchTweakRatio;
+                    qDebug() << "   |";
+                }
+
                 // adopt pitch_adjust now so that it doesn't jump and resets key
                 // when touching pitch_adjust knob after unlock with offset key
                 m_pPitchAdjust->set(
                         KeyUtils::powerOf2ToSemitoneChange(m_pitchRateInfo.pitchTweakRatio));
-            } else {
-                // If 'current' aka 'not original' key was locked
-                if (m_keylockMode->get() == kLockCurrentKey) {
-                    // reset to linear pitch
-                    m_pitchRateInfo.pitchTweakRatio = 1.0;
+            } else { // Unlock and reset to linear pitch (orig. key + pitch fader offset)
+                m_pitchRateInfo.pitchTweakRatio = 1.0;
+                m_pPitchAdjust->set(0);
+                if constexpr (kEnableDebugOutput) {
+                    qDebug() << "   UNLOCKING reset to linear pitch";
+                    qDebug() << "   : pitchTweakRatio = 1.0";
+                    qDebug() << "   |";
                 }
             }
             m_pitchRateInfo.keylock = false;
+        } else { // already unlocked
+            if constexpr (kEnableDebugOutput) {
+                qDebug() << "   UNLOCKED";
+            }
         }
         speedSliderPitchRatio = m_pitchRateInfo.tempoRatio;
+        if constexpr (kEnableDebugOutput) {
+            qDebug() << "   | speedSliderPitchRatio = tempoRatio";
+            qDebug() << "   | =" << speedSliderPitchRatio;
+            qDebug() << "   |";
+        }
     }
 
     m_pitchRateInfo.pitchRatio = m_pitchRateInfo.pitchTweakRatio * speedSliderPitchRatio;
+    if constexpr (kEnableDebugOutput) {
+        qDebug() << "   | pitchRatio =";
+        qDebug() << "   | pitchTweakRatio        " << m_pitchRateInfo.pitchTweakRatio;
+        qDebug() << "   | * speedSliderPitchRatio" << speedSliderPitchRatio;
+        qDebug() << "   | =" << qSetRealNumberPrecision(18) << m_pitchRateInfo.pitchRatio;
+        qDebug() << "   | =" << m_pitchRateInfo.pitchRatio;
+        qDebug() << "   .";
+    }
+
+    // If we just unlocked the original key with speed != +-1.0 we may encounter wrong
+    // decimals (e.g. 1 - 1.73123e-09) after pitchRatio calculation round-trip.
+    // Round to 1.0 to avoid false positive pitch offset (pitchOctaves != 0).
+    double pitchRatioDiffTo1 = fabs(1.0 - m_pitchRateInfo.pitchRatio);
+    if (0.0 < pitchRatioDiffTo1 && pitchRatioDiffTo1 < pow(10, -9)) { // 0.000000001
+        m_pitchRateInfo.pitchRatio = 1.0;
+        // recalculating doesn't make sense here, the rounding offset will
+        // occur again after updatePitch request from enginebuffer
+        if constexpr (kEnableDebugOutput) {
+            qDebug() << "   0.0 < pitchRatioDiffTo1 < 0.000000001";
+            qDebug() << "   reset pitchRatio to 1.0";
+            qDebug() << "   .";
+        }
+    }
 
     double pitchOctaves = KeyUtils::powerOf2ToOctaveChange(m_pitchRateInfo.pitchRatio);
     double dFileKey = m_pFileKey->get();
     updateKeyCOs(dFileKey, pitchOctaves);
-
-    // qDebug() << "KeyControl::slotRateChanged 2" << m_pitchRatio << m_speedSliderPitchRatio;
 }
 
+/// This is called when the file key is changed (by analysis or user input),
+/// or when a track with a different key is loaded
 void KeyControl::slotFileKeyChanged(double value) {
     updateKeyCOs(value,  m_pPitch->get() / 12);
 }
 
 void KeyControl::updateKeyCOs(double fileKeyNumeric, double pitchOctaves) {
-    //qDebug() << "updateKeyCOs 1" << pitchOctaves;
     mixxx::track::io::key::ChromaticKey fileKey =
             KeyUtils::keyFromNumericValue(fileKeyNumeric);
 
@@ -229,7 +317,15 @@ void KeyControl::updateKeyCOs(double fileKeyNumeric, double pitchOctaves) {
     double diff_to_nearest_full_key = adjusted.second;
     m_pEngineKeyDistance->set(diff_to_nearest_full_key);
     m_pPitch->set(pitchOctaves * 12);
-    //qDebug() << "updateKeyCOs 2" << diff_to_nearest_full_key;
+    if constexpr (kEnableDebugOutput) {
+        qDebug() << "       .";
+        qDebug() << "       KeyControl::updateKeyCOs";
+        qDebug() << "       | octaves       " << qSetRealNumberPrecision(18) << pitchOctaves;
+        qDebug() << "       | diff          " << diff_to_nearest_full_key;
+        qDebug() << "       : m_pPitch      " << m_pPitch->get();
+        qDebug() << "       | m_pPitchAdjust" << m_pPitchAdjust->get();
+        qDebug() << "       .";
+    }
 }
 
 void KeyControl::slotSetEngineKey(double key) {
@@ -260,68 +356,86 @@ void KeyControl::setEngineKey(double key, double key_distance) {
     return;
 }
 
-void KeyControl::slotPitchChanged(double pitch) {
-    Q_UNUSED(pitch)
+/// This is called when pitch is changed either by user interaction,
+/// or when BaseTrackPlayerImpl resets the pitch on track load per configuration
+/// AND key is locked with KeylockMode::LockCurrentKey
+void KeyControl::slotPitchChanged(double) {
     m_updatePitchRequest = 1;
     updatePitch();
 }
 
 void KeyControl::updatePitch() {
-    double pitch = m_pPitch->get();
+    const double pitch = m_pPitch->get();
 
-    //qDebug() << "KeyControl::slotPitchChanged 1" << pitch <<
-    //        m_pitchRateInfo.pitchRatio <<
-    //        m_pitchRateInfo.pitchTweakRatio <<
-    //        m_pitchRateInfo.tempoRatio;
+    if constexpr (kEnableDebugOutput) {
+        qDebug() << "   .";
+        qDebug() << "   KeyControl::updatePitch:" << pitch;
+        qDebug() << "   | tempoRatio      " << m_pitchRateInfo.tempoRatio;
+        qDebug() << "   | pitchRatio      " << m_pitchRateInfo.pitchRatio;
+        qDebug() << "   | pitchTweakRatio " << m_pitchRateInfo.pitchTweakRatio;
+        qDebug() << "   | m_pPitchAdjust  " << m_pPitchAdjust->get();
+    }
 
-    double speedSliderPitchRatio =
-            m_pitchRateInfo.pitchRatio / m_pitchRateInfo.pitchTweakRatio;
     // speedSliderPitchRatio must be unchanged
-    double pitchKnobRatio = KeyUtils::semitoneChangeToPowerOf2(pitch);
-    m_pitchRateInfo.pitchRatio = pitchKnobRatio;
-    m_pitchRateInfo.pitchTweakRatio = pitchKnobRatio / speedSliderPitchRatio;
+    const double speedSliderPitchRatio =
+            m_pitchRateInfo.pitchRatio / m_pitchRateInfo.pitchTweakRatio;
+    m_pitchRateInfo.pitchRatio = KeyUtils::semitoneChangeToPowerOf2(pitch);
+    m_pitchRateInfo.pitchTweakRatio =
+            m_pitchRateInfo.pitchRatio / speedSliderPitchRatio;
 
-    double dFileKey = m_pFileKey->get();
+    const double dFileKey = m_pFileKey->get();
     m_pPitchAdjust->set(
             KeyUtils::powerOf2ToSemitoneChange(m_pitchRateInfo.pitchTweakRatio));
-    updateKeyCOs(dFileKey, KeyUtils::powerOf2ToOctaveChange(pitchKnobRatio));
+    updateKeyCOs(dFileKey, KeyUtils::powerOf2ToOctaveChange(m_pitchRateInfo.pitchRatio));
 
-    //qDebug() << "KeyControl::slotPitchChanged 2" << pitch <<
-    //        m_pitchRateInfo.pitchRatio <<
-    //        m_pitchRateInfo.pitchTweakRatio <<
-    //        m_pitchRateInfo.tempoRatio;
+    if constexpr (kEnableDebugOutput) {
+        qDebug() << "   --after KeyControl::updatePitch";
+        qDebug() << "   | pitchRatio      " << m_pitchRateInfo.pitchRatio;
+        qDebug() << "   | pitchTweakRatio " << m_pitchRateInfo.pitchTweakRatio;
+        qDebug() << "   | m_pPitchAdjust  " << m_pPitchAdjust->get();
+        qDebug() << "   .";
+    }
 }
 
-void KeyControl::slotPitchAdjustChanged(double pitchAdjust) {
-    Q_UNUSED(pitchAdjust);
+/// This is called when pitch_adjust is changed either by user interaction,
+/// or when BaseTrackPlayerImpl resets the pitch on track load per configuration
+/// AND key is unlocked or locked with LockOriginalKey
+void KeyControl::slotPitchAdjustChanged(double) {
     m_updatePitchAdjustRequest = 1;
     updatePitchAdjust();
 }
 
 void KeyControl::updatePitchAdjust() {
-    double pitchAdjust = m_pPitchAdjust->get();
+    const double pitchAdjust = m_pPitchAdjust->get();
 
-    //qDebug() << "KeyControl::slotPitchAdjustChanged 1" << pitchAdjust <<
-    //        m_pitchRateInfo.pitchRatio <<
-    //        m_pitchRateInfo.pitchTweakRatio <<
-    //        m_pitchRateInfo.tempoRatio;
+    if constexpr (kEnableDebugOutput) {
+        qDebug() << "   .";
+        qDebug() << "   KeyControl::updatePitchAdjust:" << pitchAdjust;
+        qDebug() << "   | tempoRatio      " << m_pitchRateInfo.tempoRatio;
+        qDebug() << "   | pitchRatio      " << m_pitchRateInfo.pitchRatio;
+        qDebug() << "   | pitchTweakRatio " << m_pitchRateInfo.pitchTweakRatio;
+        qDebug() << "   | m_pPitch        " << m_pPitch->get();
+    }
 
-    double speedSliderPitchRatio = m_pitchRateInfo.pitchRatio / m_pitchRateInfo.pitchTweakRatio;
     // speedSliderPitchRatio must be unchanged
-    double pitchAdjustKnobRatio = KeyUtils::semitoneChangeToPowerOf2(pitchAdjust);
+    const double speedSliderPitchRatio =
+            m_pitchRateInfo.pitchRatio / m_pitchRateInfo.pitchTweakRatio;
+    m_pitchRateInfo.pitchTweakRatio = KeyUtils::semitoneChangeToPowerOf2(pitchAdjust);
 
     // pitch_adjust is an offset to the pitch set by the speed controls
     // calc absolute pitch
-    m_pitchRateInfo.pitchTweakRatio = pitchAdjustKnobRatio;
-    m_pitchRateInfo.pitchRatio = pitchAdjustKnobRatio * speedSliderPitchRatio;
+    m_pitchRateInfo.pitchRatio = m_pitchRateInfo.pitchTweakRatio * speedSliderPitchRatio;
 
-    double dFileKey = m_pFileKey->get();
+    const double dFileKey = m_pFileKey->get();
     updateKeyCOs(dFileKey, KeyUtils::powerOf2ToOctaveChange(m_pitchRateInfo.pitchRatio));
 
-    //qDebug() << "KeyControl::slotPitchAdjustChanged 2" << pitchAdjust <<
-    //        m_pitchRateInfo.pitchRatio <<
-    //        m_pitchRateInfo.pitchTweakRatio <<
-    //        m_pitchRateInfo.tempoRatio;
+    if constexpr (kEnableDebugOutput) {
+        qDebug() << "   --after KeyControl::updatePitchAdjust";
+        qDebug() << "   | pitchRatio      " << m_pitchRateInfo.pitchRatio;
+        qDebug() << "   | pitchTweakRatio " << m_pitchRateInfo.pitchTweakRatio;
+        qDebug() << "   | m_pPitch          " << m_pPitch->get();
+        qDebug() << "   .";
+    }
 }
 
 void KeyControl::slotSyncKey(double v) {
@@ -333,6 +447,11 @@ void KeyControl::slotSyncKey(double v) {
 
 void KeyControl::slotResetKey(double v) {
     if (v > 0) {
+        if constexpr (kEnableDebugOutput) {
+            qDebug() << "   .";
+            qDebug() << "   KeyControl::slotResetKey";
+            qDebug() << "   .";
+        }
         m_pPitch->set(0);
         slotPitchChanged(0);
     }

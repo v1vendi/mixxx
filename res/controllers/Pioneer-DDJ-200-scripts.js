@@ -19,10 +19,35 @@ DDJ200.init = function() {
 
         var vgroup = "[Channel" + i + "]";
 
-        // run onTrackLoad after every track load to set LEDs accordingly
+        // run updateDeckLeds after every track load to set LEDs accordingly
         engine.makeConnection(vgroup, "track_loaded", function(ch, vgroup) {
-            DDJ200.onTrackLoad(ch, vgroup);
+            DDJ200.updateDeckLeds(vgroup);
         });
+
+        // run switchPlayLED after play/pause track to set LEDs accordingly
+        engine.makeConnection(vgroup, "play", function(ch, vgroup) {
+            var vDeckNo = script.deckFromGroup(vgroup);
+            var d = (vDeckNo % 2) ? 0 : 1;
+            DDJ200.switchPlayLED(d, ch);
+        });
+
+        // run switchSyncLED after sync toggle to set LEDs accordingly
+        engine.makeConnection(vgroup, "sync_enabled", function(ch, vgroup) {
+            var vDeckNo = script.deckFromGroup(vgroup);
+            var d = (vDeckNo % 2) ? 0 : 1;
+            DDJ200.switchSyncLED(d, ch);
+        });
+
+        // listen to changes on hotcues
+        for (var j = 1; j <= 8; j++) {
+            // run switchPadLED after every hotcue update
+            engine.makeConnection(vgroup, "hotcue_" + j + "_enabled", function(ch, vgroup, control) {
+                var pad = Number(control.split("_")[1]);
+                var vDeckNo = script.deckFromGroup(vgroup);
+                var d = (vDeckNo % 2) ? 0 : 1;           // d = deckNo - 1
+                DDJ200.switchPadLED(d, pad, ch);
+            });
+        }
 
         // set Pioneer CDJ cue mode for all decks
         engine.setValue(vgroup, "cue_cdj", true);
@@ -31,9 +56,12 @@ DDJ200.init = function() {
     DDJ200.LEDsOff();
 
     // start with focus on library for selecting tracks (delay seems required)
-    engine.beginTimer(500, function() {
+    engine.beginTimer(500, () => {
         engine.setValue("[Library]", "MoveFocus", 1);
     }, true);
+
+    // query the controller for current control positions on startup
+    midi.sendSysexMsg([0xF0, 0x00, 0x40, 0x05, 0x00, 0x00, 0x02, 0x0a, 0x00, 0x03, 0x01, 0xf7], 12);
 };
 
 DDJ200.shutdown = function() {
@@ -54,7 +82,7 @@ DDJ200.LEDsOff = function() {                         // turn off LED buttons:
     }
 };
 
-DDJ200.onTrackLoad = function(channel, vgroup) {
+DDJ200.updateDeckLeds = function(vgroup) {
     // set LEDs (hotcues, etc.) for the loaded deck
     // if controller is switched to this deck
     var vDeckNo = script.deckFromGroup(vgroup);
@@ -124,11 +152,11 @@ DDJ200.touch = function(channel, control, value, status, group) {
         var alpha = 1.0 / 8;
         engine.scratchEnable(vDeckNo, 128, 33 + 1 / 3, alpha, alpha / 32);
         // disable jog not to prevent track alignment
-        DDJ200.vDeck[vDeckNo]["jogEnabled"] = false;
+        DDJ200.vDeck[vDeckNo].jogEnabled = false;
     } else {
         // enable jog after 900 ms again
-        engine.beginTimer(900, function() {
-            DDJ200.vDeck[vDeckNo]["jogEnabled"] = true;
+        engine.beginTimer(900, () => {
+            DDJ200.vDeck[vDeckNo].jogEnabled = true;
         }, true);
         // disable scratch
         engine.scratchDisable(vDeckNo);
@@ -153,7 +181,7 @@ DDJ200.headmix = function(channel, control, value) {
     if (value) { // do nothing if button is released, i.e. value === 0
         var masterMixEnabled = (engine.getValue("[Master]", "headMix") > 0);
         engine.setValue("[Master]", "headMix", masterMixEnabled ? -1 : 1);
-        midi.sendShortMsg(0x96, 0x63, masterMixEnabled ? 0x7F : 0); // set LED
+        midi.sendShortMsg(0x96, 0x63, masterMixEnabled ? 0 : 0x7F); // set LED
     }
 };
 
@@ -205,7 +233,7 @@ DDJ200.rateMSB = function(channel, control, value, status, group) {
 DDJ200.rateLSB = function(channel, control, value, status, group) {
     var vDeckNo = DDJ200.vDeckNo[script.deckFromGroup(group)];
     var vgroup = "[Channel" + vDeckNo + "]";
-    // calculte rate value from its most and least significant bytes
+    // calculate rate value from its most and least significant bytes
     var rateMSB = DDJ200.vDeck[vDeckNo]["rateMSB"];
     var rate = 1 - (((rateMSB << 7) + value) / 0x1FFF);
     engine.setValue(vgroup, "rate", rate);
@@ -220,7 +248,7 @@ DDJ200.volumeMSB = function(channel, control, value, status, group) {
 DDJ200.volumeLSB = function(channel, control, value, status, group) {
     var vDeckNo = DDJ200.vDeckNo[script.deckFromGroup(group)];
     var vgroup = "[Channel" + vDeckNo + "]";
-    // calculte volume value from its most and least significant bytes
+    // calculate volume value from its most and least significant bytes
     var volMSB = DDJ200.vDeck[vDeckNo]["volMSB"];
     var vol = ((volMSB << 7) + value) / 0x3FFF;
     //var vol = ((volMSB << 7) + value); // use for linear correction
@@ -320,20 +348,31 @@ DDJ200.switchLEDs = function(vDeckNo) {
     // set LEDs of controller deck 1 or 2 according to virtual deck
     var d = (vDeckNo % 2) ? 0 : 1;           // d = deckNo - 1
     var vgroup = "[Channel" + vDeckNo + "]";
-    midi.sendShortMsg(0x90 + d, 0x0B, 0x7F * engine.getValue(vgroup, "play"));
+    DDJ200.switchPlayLED(d, engine.getValue(vgroup, "play"));
     midi.sendShortMsg(0x90 + d, 0x0C, 0x7F *
                       (engine.getValue(vgroup, "cue_point") !== -1));
-    midi.sendShortMsg(0x90 + d, 0x58, 0x7F * engine.getValue(vgroup,
-        "sync_enabled"));
+    DDJ200.switchSyncLED(d, engine.getValue(vgroup, "sync_enabled"));
     if (!DDJ200.fourDeckMode) {
         midi.sendShortMsg(0x90 + d, 0x54,
             0x7F * engine.getValue(vgroup, "pfl"));
     }
 
     for (var i = 1; i <= 8; i++) {
-        midi.sendShortMsg(0x97 + 2 * d, i - 1, 0x7F * engine.getValue(
-            vgroup, "hotcue_" + i + "_enabled"));
+        var isButtonEnabled = engine.getValue(vgroup, "hotcue_" + i + "_enabled");
+        DDJ200.switchPadLED(d, i, isButtonEnabled);
     }
+};
+
+DDJ200.switchPlayLED = function(deck, enabled) {
+    midi.sendShortMsg(0x90 + deck, 0x0B, 0x7F * enabled);
+};
+
+DDJ200.switchSyncLED = function(deck, enabled) {
+    midi.sendShortMsg(0x90 + deck, 0x58, 0x7F * enabled);
+};
+
+DDJ200.switchPadLED = function(deck, pad, enabled) {
+    midi.sendShortMsg(0x97 + 2 * deck, pad - 1, 0x7F * enabled);
 };
 
 DDJ200.toggleDeck = function(channel, control, value, status, group) {

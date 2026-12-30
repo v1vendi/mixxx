@@ -1,7 +1,7 @@
 #pragma once
 
 #include "encoder/encoderrecordingsettings.h"
-#include "encoder/encoder.h"
+#include "preferences/usersettings.h"
 #include "recording/defs_recording.h"
 
 #define OPUS_BITRATE_MODES_COUNT 3
@@ -46,4 +46,10 @@ class EncoderOpusSettings: public EncoderRecordingSettings {
     UserSettingsPointer m_pConfig;
     QList<int> m_qualList;
     QList<OptionsGroup> m_radioList;
+
+  protected:
+    // Provide config to base class
+    UserSettingsPointer getConfig() const override {
+        return m_pConfig;
+    }
 };

@@ -5,9 +5,9 @@
 #include "moc_broadcastsettingsmodel.cpp"
 
 namespace {
-const int kColumnEnabled = 0;
-const int kColumnName = 1;
-const int kColumnStatus = 2;
+constexpr int kColumnEnabled = 0;
+constexpr int kColumnName = 1;
+constexpr int kColumnStatus = 2;
 } // namespace
 
 BroadcastSettingsModel::BroadcastSettingsModel() {
@@ -88,13 +88,11 @@ BroadcastProfilePtr BroadcastSettingsModel::getProfileByName(
     return m_profiles.value(profileName, BroadcastProfilePtr());
 }
 
-int BroadcastSettingsModel::rowCount(const QModelIndex& parent) const {
-    Q_UNUSED(parent);
+int BroadcastSettingsModel::rowCount(const QModelIndex&) const {
     return m_profiles.size();
 }
 
-int BroadcastSettingsModel::columnCount(const QModelIndex& parent) const {
-    Q_UNUSED(parent);
+int BroadcastSettingsModel::columnCount(const QModelIndex&) const {
     return 3;
 }
 
@@ -104,7 +102,7 @@ QVariant BroadcastSettingsModel::data(const QModelIndex& index, int role) const 
         return QVariant();
     }
 
-    auto it = m_profiles.constBegin() + rowIndex;
+    auto it = std::next(m_profiles.constBegin(), rowIndex);
     if (it != m_profiles.constEnd()) {
         BroadcastProfilePtr profile = it.value();
         int column = index.column();
@@ -165,7 +163,7 @@ Qt::ItemFlags BroadcastSettingsModel::flags(const QModelIndex& index) const {
 
 bool BroadcastSettingsModel::setData(const QModelIndex& index, const QVariant& value, int role) {
     if (index.isValid()) {
-        auto it = m_profiles.constBegin() + index.row();
+        auto it = std::next(m_profiles.constBegin(), index.row());
         if (it != m_profiles.constEnd()) {
             BroadcastProfilePtr profile = it.value();
             if (index.column() == kColumnEnabled && role == Qt::CheckStateRole) {
@@ -184,9 +182,7 @@ bool BroadcastSettingsModel::setData(const QModelIndex& index, const QVariant& v
     return true;
 }
 
-QAbstractItemDelegate* BroadcastSettingsModel::delegateForColumn(const int i, QObject* parent) {
-    Q_UNUSED(i);
-    Q_UNUSED(parent);
+QAbstractItemDelegate* BroadcastSettingsModel::delegateForColumn(const int, QObject*) {
     return nullptr;
 }
 
@@ -239,8 +235,7 @@ void BroadcastSettingsModel::onProfileNameChanged(const QString& oldName, const 
     emit dataChanged(start, end);
 }
 
-void BroadcastSettingsModel::onConnectionStatusChanged(int newStatus) {
-    Q_UNUSED(newStatus);
+void BroadcastSettingsModel::onConnectionStatusChanged(int) {
     // Refresh the whole status column
     QModelIndex start = this->index(0, kColumnStatus);
     QModelIndex end = this->index(this->rowCount()-1, kColumnStatus);

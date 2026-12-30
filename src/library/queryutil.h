@@ -1,7 +1,10 @@
 #pragma once
 
+#include <QSqlDatabase>
+#include <QSqlDriver>
+#include <QSqlError>
+#include <QSqlField>
 #include <QtDebug>
-#include <QtSql>
 
 
 #define LOG_FAILED_QUERY(query) qWarning() << __FILE__ << __LINE__ << "FAILED QUERY [" \
@@ -74,7 +77,9 @@ class FieldEscaper final {
   public:
     FieldEscaper(const QSqlDatabase& database)
             : m_database(database),
-              m_stringField("string", QVariant::String) {
+              m_stringField("string",
+                      QMetaType(QMetaType::QString)
+              ) {
     }
 
     // Escapes a string for use in a SQL query by wrapping with quotes and

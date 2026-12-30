@@ -7,12 +7,10 @@
 
 #include "library/basetrackcache.h"
 #include "library/dao/trackschema.h"
-#include "library/dlghidden.h"
-#include "library/dlgmissing.h"
-#include "library/hiddentablemodel.h"
 #include "library/library.h"
 #include "library/librarytablemodel.h"
-#include "library/missingtablemodel.h"
+#include "library/missing_hidden/dlghidden.h"
+#include "library/missing_hidden/dlgmissing.h"
 #include "library/parser.h"
 #include "library/queryutil.h"
 #include "library/trackcollection.h"
@@ -26,58 +24,69 @@
 #include "widget/wlibrarysidebar.h"
 #endif
 
-namespace {
-
-const QStringList DEFAULT_COLUMNS = {
-        LIBRARYTABLE_ID,
-        LIBRARYTABLE_PLAYED,
-        LIBRARYTABLE_TIMESPLAYED,
-        LIBRARYTABLE_LAST_PLAYED_AT,
-        //has to be up here otherwise Played and TimesPlayed are not shown
-        LIBRARYTABLE_ALBUMARTIST,
-        LIBRARYTABLE_ALBUM,
-        LIBRARYTABLE_ARTIST,
-        LIBRARYTABLE_TITLE,
-        LIBRARYTABLE_YEAR,
-        LIBRARYTABLE_RATING,
-        LIBRARYTABLE_GENRE,
-        LIBRARYTABLE_COMPOSER,
-        LIBRARYTABLE_GROUPING,
-        LIBRARYTABLE_TRACKNUMBER,
-        LIBRARYTABLE_KEY,
-        LIBRARYTABLE_KEY_ID,
-        LIBRARYTABLE_BPM,
-        LIBRARYTABLE_BPM_LOCK,
-        LIBRARYTABLE_DURATION,
-        LIBRARYTABLE_BITRATE,
-        LIBRARYTABLE_REPLAYGAIN,
-        LIBRARYTABLE_FILETYPE,
-        LIBRARYTABLE_DATETIMEADDED,
-        TRACKLOCATIONSTABLE_LOCATION,
-        TRACKLOCATIONSTABLE_FSDELETED,
-        LIBRARYTABLE_COMMENT,
-        LIBRARYTABLE_MIXXXDELETED,
-        LIBRARYTABLE_COLOR,
-        LIBRARYTABLE_COVERART_SOURCE,
-        LIBRARYTABLE_COVERART_TYPE,
-        LIBRARYTABLE_COVERART_LOCATION,
-        LIBRARYTABLE_COVERART_COLOR,
-        LIBRARYTABLE_COVERART_DIGEST,
-        LIBRARYTABLE_COVERART_HASH};
-
-} // namespace
-
 MixxxLibraryFeature::MixxxLibraryFeature(Library* pLibrary,
         UserSettingsPointer pConfig)
-        : LibraryFeature(pLibrary, pConfig),
+        : LibraryFeature(pLibrary, pConfig, QStringLiteral("tracks")),
           kMissingTitle(tr("Missing Tracks")),
           kHiddenTitle(tr("Hidden Tracks")),
-          m_icon(":/images/library/ic_library_tracks.svg"),
           m_pTrackCollection(pLibrary->trackCollectionManager()->internalCollection()),
           m_pLibraryTableModel(nullptr),
+          m_pSidebarModel(make_parented<TreeItemModel>(this)),
           m_pMissingView(nullptr),
-          m_pHiddenView(nullptr) {
-    QStringList columns = DEFAULT_COLUMNS;
+          m_pHiddenView(nullptr),
+          m_trackCount{0} {
+    QString idColumn = LIBRARYTABLE_ID;
+    QStringList columns = {
+            LIBRARYTABLE_ID,
+            LIBRARYTABLE_PLAYED,
+            LIBRARYTABLE_TIMESPLAYED,
+            LIBRARYTABLE_LAST_PLAYED_AT,
+            // has to be up here otherwise Played and TimesPlayed are not shown
+            LIBRARYTABLE_ALBUMARTIST,
+            LIBRARYTABLE_ALBUM,
+            LIBRARYTABLE_ARTIST,
+            LIBRARYTABLE_TITLE,
+            LIBRARYTABLE_YEAR,
+            LIBRARYTABLE_RATING,
+            LIBRARYTABLE_GENRE,
+            LIBRARYTABLE_COMPOSER,
+            LIBRARYTABLE_GROUPING,
+            LIBRARYTABLE_TRACKNUMBER,
+            LIBRARYTABLE_KEY,
+            LIBRARYTABLE_KEY_ID,
+            LIBRARYTABLE_TUNING_FREQUENCY,
+            LIBRARYTABLE_BPM,
+            LIBRARYTABLE_BPM_LOCK,
+            LIBRARYTABLE_BEATS_VERSION,
+            LIBRARYTABLE_DURATION,
+            LIBRARYTABLE_BITRATE,
+            LIBRARYTABLE_REPLAYGAIN,
+            LIBRARYTABLE_FILETYPE,
+            LIBRARYTABLE_DATETIMEADDED,
+            TRACKLOCATIONSTABLE_LOCATION,
+            TRACKLOCATIONSTABLE_DIRECTORY,
+            TRACKLOCATIONSTABLE_FSDELETED,
+            LIBRARYTABLE_COMMENT,
+            LIBRARYTABLE_MIXXXDELETED,
+            LIBRARYTABLE_COLOR,
+            LIBRARYTABLE_COVERART_SOURCE,
+            LIBRARYTABLE_COVERART_TYPE,
+            LIBRARYTABLE_COVERART_LOCATION,
+            LIBRARYTABLE_COVERART_COLOR,
+            LIBRARYTABLE_COVERART_DIGEST,
+            LIBRARYTABLE_COVERART_HASH,
+            LIBRARYTABLE_WAVESUMMARYHEX};
+    QStringList searchColumns = {
+            LIBRARYTABLE_ARTIST,
+            LIBRARYTABLE_ALBUM,
+            LIBRARYTABLE_ALBUMARTIST,
+            TRACKLOCATIONSTABLE_LOCATION,
+            LIBRARYTABLE_GROUPING,
+            LIBRARYTABLE_COMMENT,
+            LIBRARYTABLE_TITLE,
+            LIBRARYTABLE_GENRE,
+            LIBRARYTABLE_CRATE};
+
     QStringList qualifiedTableColumns;
     for (const auto& col : columns) {
         qualifiedTableColumns.append(mixxx::trackschema::tableForColumn(col) +
@@ -96,8 +105,12 @@ MixxxLibraryFeature::MixxxLibraryFeature(Library* pLibrary,
         LOG_FAILED_QUERY(query);
     }
 
-    BaseTrackCache* pBaseTrackCache = new BaseTrackCache(
-            m_pTrackCollection, tableName, LIBRARYTABLE_ID, columns, true);
+    BaseTrackCache* pBaseTrackCache = new BaseTrackCache(m_pTrackCollection,
+            std::move(tableName),
+            std::move(idColumn),
+            std::move(columns),
+            std::move(searchColumns),
+            true);
     m_pBaseTrackCache = QSharedPointer<BaseTrackCache>(pBaseTrackCache);
     m_pTrackCollection->connectTrackSource(m_pBaseTrackCache);
 
@@ -106,14 +119,19 @@ MixxxLibraryFeature::MixxxLibraryFeature(Library* pLibrary,
             pLibrary->trackCollectionManager(),
             "mixxx.db.model.library");
 
+    connect(m_pLibraryTableModel,
+            &LibraryTableModel::updateTrackCount,
+            this,
+            &MixxxLibraryFeature::slotUpdateTrackCount);
+
     std::unique_ptr<TreeItem> pRootItem = TreeItem::newRoot(this);
     pRootItem->appendChild(kMissingTitle);
     pRootItem->appendChild(kHiddenTitle);
 
-    m_childModel.setRootItem(std::move(pRootItem));
+    m_pSidebarModel->setRootItem(std::move(pRootItem));
 
 #ifdef __ENGINEPRIME__
-    m_pExportLibraryAction = make_parented<QAction>(tr("Export to Engine Prime"), this);
+    m_pExportLibraryAction = make_parented<QAction>(tr("Export to Engine DJ"), this);
     connect(m_pExportLibraryAction.get(),
             &QAction::triggered,
             this,
@@ -130,6 +148,20 @@ void MixxxLibraryFeature::bindLibraryWidget(WLibrary* pLibraryWidget,
             &DlgHidden::trackSelected,
             this,
             &MixxxLibraryFeature::trackSelected);
+    connect(m_pHiddenView,
+            &DlgHidden::loadTrack,
+            this,
+            &MixxxLibraryFeature::loadTrack);
+    connect(m_pHiddenView,
+            &DlgHidden::loadTrackToPlayer,
+            this,
+            [=, this](TrackPointer track, const QString& group) {
+                emit loadTrackToPlayer(track, group,
+#ifdef __STEM__
+                        mixxx::StemChannelSelection(),
+#endif
+                        false);
+            });
 
     m_pMissingView = new DlgMissing(pLibraryWidget, m_pConfig, m_pLibrary,
                                     pKeyboard);
@@ -141,15 +173,12 @@ void MixxxLibraryFeature::bindLibraryWidget(WLibrary* pLibraryWidget,
 }
 
 QVariant MixxxLibraryFeature::title() {
-    return tr("Tracks");
+    const QString title = tr("Tracks") + QStringLiteral(" (%1)").arg(m_trackCount);
+    return title;
 }
 
-QIcon MixxxLibraryFeature::getIcon() {
-    return m_icon;
-}
-
-TreeItemModel* MixxxLibraryFeature::getChildModel() {
-    return &m_childModel;
+TreeItemModel* MixxxLibraryFeature::sidebarModel() const {
+    return m_pSidebarModel;
 }
 
 void MixxxLibraryFeature::refreshLibraryModels() {
@@ -169,7 +198,7 @@ void MixxxLibraryFeature::searchAndActivate(const QString& query) {
         return;
     }
     m_pLibraryTableModel->search(query);
-    activate();
+    selectAndActivate();
 }
 
 #ifdef __ENGINEPRIME__
@@ -179,13 +208,24 @@ void MixxxLibraryFeature::bindSidebarWidget(WLibrarySidebar* pSidebarWidget) {
 }
 #endif
 
+void MixxxLibraryFeature::slotUpdateTrackCount() {
+    m_trackCount = m_pLibraryTableModel->rowCount();
+
+    // Force updating the Tracks sidebar item.
+    // `select` must be false as we don't want to select again
+    emit featureIsLoading(this, false);
+}
+
 void MixxxLibraryFeature::activate() {
+    //qDebug() << "MixxxLibraryFeature::activate()";
+    emit saveModelState();
     emit showTrackModel(m_pLibraryTableModel);
     emit enableCoverArtDisplay(true);
 }
 
 void MixxxLibraryFeature::activateChild(const QModelIndex& index) {
     QString itemName = index.data().toString();
+    emit saveModelState();
     emit switchToView(itemName);
     if (m_pMissingView && itemName == kMissingTitle) {
         emit restoreSearch(m_pMissingView->currentSearch());
@@ -197,17 +237,28 @@ void MixxxLibraryFeature::activateChild(const QModelIndex& index) {
 
 bool MixxxLibraryFeature::dropAccept(const QList<QUrl>& urls, QObject* pSource) {
     if (pSource) {
+        // We don't accept internal drags onto Tracks as all tracks with a
+        // source are already in the library.
         return false;
-    } else {
-        QList<TrackId> trackIds = m_pLibrary->trackCollectionManager()->resolveTrackIdsFromUrls(
-                urls, true);
-        return trackIds.size() > 0;
     }
+
+    const QList<mixxx::FileInfo> fileInfos =
+            // collect all tracks, accept playlist files
+            DragAndDropHelper::supportedTracksFromUrls(urls, false, true);
+    const QList<TrackId> trackIds =
+            m_pLibrary->trackCollectionManager()->resolveTrackIds(fileInfos, nullptr);
+    if (trackIds.size() == 0) {
+        return false;
+    }
+
+    // Update the track count in the sidebar item label.
+    // Calls slotUpdateTrackCount()
+    m_pLibraryTableModel->select();
+    return true;
 }
 
-bool MixxxLibraryFeature::dragMoveAccept(const QUrl& url) {
-    return SoundSourceProxy::isUrlSupported(url) ||
-            Parser::isPlaylistFilenameSupported(url.toLocalFile());
+bool MixxxLibraryFeature::dragMoveAccept(const QList<QUrl>& urls) {
+    return DragAndDropHelper::urlsContainSupportedTrackFiles(urls, true);
 }
 
 #ifdef __ENGINEPRIME__

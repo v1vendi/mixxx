@@ -1,14 +1,15 @@
 #pragma once
 
+#include <QUrl>
 #include <QtGlobal>
-
-QT_FORWARD_DECLARE_CLASS(QStringList);
 
 namespace mixxx {
 
 class DesktopHelper {
 public:
    static void openInFileBrowser(const QStringList& paths);
+
+   static bool openUrl(const QUrl& url);
 };
 
 } // namespace mixxx

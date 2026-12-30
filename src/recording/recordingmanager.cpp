@@ -1,14 +1,14 @@
 #include "recording/recordingmanager.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QMessageBox>
 #include <QMutex>
 #include <QStorageInfo>
-#include <climits>
+#include <QTemporaryFile>
 
-#include "control/controlproxy.h"
 #include "control/controlpushbutton.h"
-#include "engine/enginemaster.h"
+#include "engine/enginemixer.h"
 #include "engine/sidechain/enginerecord.h"
 #include "engine/sidechain/enginesidechain.h"
 #include "errordialoghandler.h"
@@ -17,7 +17,34 @@
 
 #define MIN_DISK_FREE 1024 * 1024 * 1024ll // one gibibyte
 
-RecordingManager::RecordingManager(UserSettingsPointer pConfig, EngineMaster* pEngine)
+namespace {
+
+/// Checks that a recording file can be created in dir and that it
+/// ends up on persistent storage.
+bool isUsableRecordingDir(const QString& dir) {
+    // Files on a RAM-backed filesystem are lost on reboot. This also
+    // catches the Flatpak sandbox: a path that is not exported to the
+    // app does not fail but is created in the sandbox's in-memory root
+    // and is lost when Mixxx quits.
+    const QByteArray fsType = QStorageInfo(dir).fileSystemType();
+    if (fsType == "tmpfs" || fsType == "ramfs") {
+        qWarning() << "Recordings folder" << dir
+                   << "is on a non-persistent" << fsType << "filesystem";
+        return false;
+    }
+    // Test write. The probe file is removed when it goes out of scope.
+    QTemporaryFile probe(QDir(dir).filePath(QStringLiteral("mixxx-write-test-XXXXXX")));
+    if (!probe.open()) {
+        qWarning() << "Recordings folder" << dir
+                   << "is not writable:" << probe.errorString();
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+RecordingManager::RecordingManager(UserSettingsPointer pConfig, EngineMixer* pEngine)
         : m_pConfig(pConfig),
           m_recordingDir(""),
           m_recording_base_file(""),
@@ -31,16 +58,13 @@ RecordingManager::RecordingManager(UserSettingsPointer pConfig, EngineMaster* pE
           m_iNumberSplits(0),
           m_secondsRecorded(0),
           m_secondsRecordedSplit(0) {
-    m_pToggleRecording = new ControlPushButton(ConfigKey(RECORDING_PREF_KEY, "toggle_recording"));
-    connect(m_pToggleRecording,
+    m_pToggleRecording = std::make_unique<ControlPushButton>(
+            ConfigKey(RECORDING_PREF_KEY, "toggle_recording"));
+    connect(m_pToggleRecording.get(),
             &ControlPushButton::valueChanged,
             this,
             &RecordingManager::slotToggleRecording);
-    m_recReadyCO = new ControlObject(ConfigKey(RECORDING_PREF_KEY, "status"));
-    m_recReady = new ControlProxy(m_recReadyCO->getKey(), this);
-
-    m_split_size = getFileSplitSize();
-    m_split_time = getFileSplitSeconds();
+    m_pCoRecStatus = std::make_unique<ControlObject>(ConfigKey(RECORDING_PREF_KEY, "status"));
 
     // Register EngineRecord with the engine sidechain.
     EngineSideChain* pSidechain = pEngine->getSideChain();
@@ -60,13 +84,6 @@ RecordingManager::RecordingManager(UserSettingsPointer pConfig, EngineMaster* pE
                 &RecordingManager::slotDurationRecorded);
         pSidechain->addSideChainWorker(pEngineRecord);
     }
-}
-
-RecordingManager::~RecordingManager() {
-    qDebug() << "Delete RecordingManager";
-
-    delete m_recReadyCO;
-    delete m_pToggleRecording;
 }
 
 QString RecordingManager::formatDateTimeForFilename(const QDateTime& dateTime) const {
@@ -99,7 +116,7 @@ qint64 RecordingManager::getFreeSpace() {
     // returns the free space on the recording location in bytes
     // return -1 if the free space could not be determined
     qint64 rv = -1;
-    QStorageInfo storage(getRecordingDir());
+    QStorageInfo storage(m_recordingDir);
     if (storage.isValid()) {
         rv = storage.bytesAvailable();
     }
@@ -107,6 +124,13 @@ qint64 RecordingManager::getFreeSpace() {
 }
 
 void RecordingManager::startRecording() {
+    const QString recordingDir = getRecordingDir();
+    if (!isUsableRecordingDir(recordingDir)) {
+        // Reset the checkable record buttons and show the
+        // "Could not create audio file" dialog.
+        slotIsRecording(false, true);
+        return;
+    }
     QString encodingType = m_pConfig->getValueString(
             ConfigKey(RECORDING_PREF_KEY, "Encoding"));
     QString fileExtension = EncoderFactory::getFactory()
@@ -119,8 +143,14 @@ void RecordingManager::startRecording() {
     m_secondsRecorded=0;
     m_dfSilence = false;
     m_dfCounter=0;
-    m_split_size = getFileSplitSize();
-    m_split_time = getFileSplitSeconds();
+    m_split_size = 0;
+    m_split_time = 0;
+
+    QString fileSizeStr = m_pConfig->getValueString(ConfigKey(RECORDING_PREF_KEY, "FileSize"));
+    if (fileSizeStr != SPLIT_NONE) {
+        m_split_size = getFileSplitSize(fileSizeStr);
+        m_split_time = getFileSplitSeconds(fileSizeStr);
+    }
     if (m_split_time < INT_MAX) {
         qDebug() << "Split time is:" << m_split_time;
     }
@@ -135,14 +165,14 @@ void RecordingManager::startRecording() {
                               .arg(date_time_str, fileExtension);
 
     // Storing the absolutePath of the recording file without file extension.
-    m_recording_base_file = getRecordingDir();
+    m_recording_base_file = recordingDir;
     m_recording_base_file.append("/").append(date_time_str);
     // Appending file extension to get the filelocation.
     m_recordingLocation = m_recording_base_file + QChar('.') + fileExtension;
     m_pConfig->set(ConfigKey(RECORDING_PREF_KEY, "Path"), m_recordingLocation);
     m_pConfig->set(ConfigKey(RECORDING_PREF_KEY, "CuePath"), ConfigValue(m_recording_base_file + QStringLiteral(".cue")));
 
-    m_recReady->set(RECORD_READY);
+    m_pCoRecStatus->set(RECORD_READY);
 }
 
 void RecordingManager::splitContinueRecording()
@@ -165,13 +195,12 @@ void RecordingManager::splitContinueRecording()
     m_pConfig->set(ConfigKey(RECORDING_PREF_KEY, "CuePath"), ConfigValue(new_base_filename + QStringLiteral(".cue")));
     m_recordingFile = QFileInfo(m_recordingLocation).fileName();
 
-    m_recReady->set(RECORD_SPLIT_CONTINUE);
+    m_pCoRecStatus->set(RECORD_SPLIT_CONTINUE);
 }
 
-void RecordingManager::stopRecording()
-{
+void RecordingManager::stopRecording() {
     qDebug() << "Recording stopped";
-    m_recReady->set(RECORD_OFF);
+    m_pCoRecStatus->set(RECORD_OFF);
     m_recordingFile = "";
     m_recordingLocation = "";
     m_iNumberOfBytesRecorded = 0;
@@ -187,7 +216,10 @@ void RecordingManager::setRecordingDir() {
         if (recordDir.mkpath(recordDir.absolutePath())) {
             qDebug() << "Created folder" << recordDir.absolutePath() << "for recordings";
         } else {
-            qDebug() << "Failed to create folder" << recordDir.absolutePath() << "for recordings";
+            // Using qt_error_string() since QDir has not yet a wrapper for error strings.
+            // https://bugreports.qt.io/browse/QTBUG-1483
+            qDebug() << "Failed to create folder" << recordDir.absolutePath()
+                     << "for recordings:" << qt_error_string();
         }
     }
     m_recordingDir = recordDir.absolutePath();
@@ -201,13 +233,10 @@ QString& RecordingManager::getRecordingDir() {
 }
 
 // Only called when recording is active.
-void RecordingManager::slotDurationRecorded(quint64 duration)
-{
-    if(m_secondsRecordedSplit != duration)
-    {
+void RecordingManager::slotDurationRecorded(quint64 duration) {
+    if (m_secondsRecordedSplit != duration) {
         m_secondsRecordedSplit = duration;
-        if(duration >= m_split_time)
-        {
+        if (m_split_time != 0 && duration >= m_split_time) {
             qDebug() << "Splitting after " << duration << " seconds";
             // This will reuse the previous filename but append a suffix.
             splitContinueRecording();
@@ -215,16 +244,16 @@ void RecordingManager::slotDurationRecorded(quint64 duration)
         emit durationRecorded(getRecordedDurationStr(m_secondsRecorded+m_secondsRecordedSplit));
     }
 }
+
 // Copy from the implementation in enginerecord.cpp
 QString RecordingManager::getRecordedDurationStr(unsigned int duration) {
-    return QString("%1:%2")
-                 .arg(duration / 60, 2, 'f', 0, '0')   // minutes
-                 .arg(duration % 60, 2, 'f', 0, '0');  // seconds
+    return QStringLiteral("%1:%2")
+            .arg(duration / 60, 2, 10, QChar('0'))  // minutes
+            .arg(duration % 60, 2, 10, QChar('0')); // seconds
 }
 
 // Only called when recording is active.
-void RecordingManager::slotBytesRecorded(int bytes)
-{
+void RecordingManager::slotBytesRecorded(int bytes) {
     // auto conversion to quint64
     m_iNumberOfBytesRecorded += bytes;
     m_iNumberOfBytesRecordedSplit += bytes;
@@ -232,8 +261,8 @@ void RecordingManager::slotBytesRecorded(int bytes)
     //Split before reaching the max size. m_split_size has some headroom, as
     //seen in the constant definitions in defs_recording.h. Also, note that
     //bytes are increased in the order of 10s of KBs each call.
-    if(m_iNumberOfBytesRecordedSplit >= m_split_size)
-    {
+    if (m_split_size != 0 &&
+            m_iNumberOfBytesRecordedSplit >= m_split_size) {
         qDebug() << "Splitting after " << m_iNumberOfBytesRecorded << " bytes written";
         // This will reuse the previous filename but append a suffix.
         splitContinueRecording();
@@ -272,7 +301,7 @@ void RecordingManager::warnFreespace() {
     ErrorDialogProperties* props = ErrorDialogHandler::instance()->newDialogProperties();
     props->setType(DLG_WARNING);
     props->setTitle(tr("Low Disk Space Warning"));
-    props->setText(tr("There is less than 1 GiB of useable space in the recording folder"));
+    props->setText(tr("There is less than 1 GiB of usable space in the recording folder"));
     props->setKey("RecordingManager::warnFreespace");   // To prevent multiple windows for the same error
 
     props->addButton(QMessageBox::Ok);
@@ -314,35 +343,25 @@ const QString& RecordingManager::getRecordingLocation() const {
     return m_recordingLocation;
 }
 
-
-quint64 RecordingManager::getFileSplitSize()
-{
-     QString fileSizeStr = m_pConfig->getValueString(ConfigKey(RECORDING_PREF_KEY, "FileSize"));
-     if (fileSizeStr == SPLIT_650MB) {
-         return SIZE_650MB;
-     } else if (fileSizeStr == SPLIT_700MB) {
-         return SIZE_700MB;
-     } else if (fileSizeStr == SPLIT_1024MB) {
-         return SIZE_1GB;
-     } else if (fileSizeStr == SPLIT_2048MB) {
-         return SIZE_2GB;
-     } else if (fileSizeStr == SPLIT_4096MB) {
-         return SIZE_4GB;
-     } else if (fileSizeStr == SPLIT_60MIN) {
-         return SIZE_4GB; //Ignore size limit. use time limit
-     } else if (fileSizeStr == SPLIT_74MIN) {
-         return SIZE_4GB; //Ignore size limit. use time limit
-     } else if (fileSizeStr == SPLIT_80MIN) {
-         return SIZE_4GB; //Ignore size limit. use time limit
-     } else if (fileSizeStr == SPLIT_120MIN) {
-         return SIZE_4GB; //Ignore size limit. use time limit
-     } else {
-         return SIZE_650MB;
-     }
+quint64 RecordingManager::getFileSplitSize(const QString& fileSizeStr) {
+    if (fileSizeStr == SPLIT_650MB) {
+        return SIZE_650MB;
+    } else if (fileSizeStr == SPLIT_700MB) {
+        return SIZE_700MB;
+    } else if (fileSizeStr == SPLIT_1024MB) {
+        return SIZE_1GB;
+    } else if (fileSizeStr == SPLIT_2048MB) {
+        return SIZE_2GB;
+    } else if (fileSizeStr == SPLIT_4096MB) {
+        return SIZE_4GB;
+    } else {
+        // Time-based splits, SPLIT_NONE, and unknown values all disable
+        // the file size limit; splitting is handled by time or not at all.
+        return SIZE_4GB;
+    }
 }
-unsigned int RecordingManager::getFileSplitSeconds()
-{
-    QString fileSizeStr = m_pConfig->getValueString(ConfigKey(RECORDING_PREF_KEY, "FileSize"));
+
+unsigned int RecordingManager::getFileSplitSeconds(const QString& fileSizeStr) {
     if (fileSizeStr == SPLIT_60MIN) {
         return 60*60;
     } else if (fileSizeStr == SPLIT_74MIN) {

@@ -1,18 +1,26 @@
 #pragma once
 
 #include <QList>
-
 #include <deque>
+#include <memory>
 #include <set>
 #include <vector>
 
+#include "analyzer/analyzerscheduledtrack.h"
 #include "analyzer/analyzerthread.h"
+#include "util/db/dbconnectionpool.h"
 
-#include "util/memory.h"
+/// Callbacks for triggering side-effects in the outer context of
+/// TrackAnalysisScheduler.
+///
+/// All functions will only be called from the host thread of
+/// TrackAnalysisScheduler, not from worker threads.
+class TrackAnalysisSchedulerEnvironment {
+  public:
+    virtual ~TrackAnalysisSchedulerEnvironment() = default;
 
-
-// forward declaration(s)
-class Library;
+    virtual TrackPointer loadTrackById(TrackId trackId) const = 0;
+};
 
 class TrackAnalysisScheduler : public QObject {
     Q_OBJECT
@@ -26,30 +34,24 @@ class TrackAnalysisScheduler : public QObject {
     };
 
     static Pointer createInstance(
-            Library* library,
+            std::unique_ptr<const TrackAnalysisSchedulerEnvironment> pEnvironment,
             int numWorkerThreads,
+            const mixxx::DbConnectionPoolPtr& pDbConnectionPool,
             const UserSettingsPointer& pConfig,
             AnalyzerModeFlags modeFlags);
 
     /*private*/ TrackAnalysisScheduler(
-            Library* library,
+            std::unique_ptr<const TrackAnalysisSchedulerEnvironment> pEnvironment,
             int numWorkerThreads,
-            const UserSettingsPointer& pConfig,
+            const mixxx::DbConnectionPoolPtr& pDbConnectionPool,
+            const UserSettingsPointer& pUserSettings,
             AnalyzerModeFlags modeFlags);
     ~TrackAnalysisScheduler() override;
 
     // Schedule single or multiple tracks. After all tracks have been scheduled
     // the caller must invoke resume() once.
-    bool scheduleTrackById(TrackId trackId);
-    int scheduleTracksById(const QList<TrackId>& trackIds);
-
-    // Returns the scheduled tracks that have not yet been analyzed.
-    // Includes both queued tracks as well as pending tracks that are
-    // currently being analyzed. The result may contain duplicates.
-    // TODO(XXX): Use this function for implementing the feature
-    // "Suspend and resume batch analysis"
-    // https://bugs.launchpad.net/mixxx/+bug/1443181
-    QList<TrackId> stopAndCollectScheduledTrackIds();
+    bool scheduleTrack(AnalyzerScheduledTrack track);
+    int scheduleTracks(const QList<AnalyzerScheduledTrack>& tracks);
 
   public slots:
     void suspend();
@@ -78,63 +80,72 @@ class TrackAnalysisScheduler : public QObject {
     // that runs the TrackAnalysisScheduler.
     class Worker {
       public:
-        explicit Worker(AnalyzerThread::Pointer thread = AnalyzerThread::NullPointer())
-            : m_thread(std::move(thread)),
-              m_analyzerProgress(kAnalyzerProgressUnknown) {
+        explicit Worker(AnalyzerThread::Pointer pThread = AnalyzerThread::NullPointer())
+                : m_pThread(std::move(pThread)),
+                  m_analyzerProgress(kAnalyzerProgressUnknown) {
         }
         Worker(const Worker&) = delete;
         Worker(Worker&&) = default;
 
-        operator bool() const {
-            return static_cast<bool>(m_thread);
+        ~Worker() {
+            if (m_pThread) {
+                m_pThread->stop();
+                bool success = m_pThread->wait(5000); // 5 s
+                DEBUG_ASSERT(success);
+                m_pThread->wait();
+                delete m_pThread.release();
+            }
+        }
+
+        bool hasThread() const {
+            return static_cast<bool>(m_pThread);
         }
 
         AnalyzerThread* thread() const {
-            DEBUG_ASSERT(m_thread);
-            return m_thread.get();
+            DEBUG_ASSERT(m_pThread);
+            return m_pThread.get();
         }
 
         AnalyzerProgress analyzerProgress() const {
             return m_analyzerProgress;
         }
 
-        bool submitNextTrack(TrackPointer track) {
-            DEBUG_ASSERT(track);
-            DEBUG_ASSERT(m_thread);
-            return m_thread->submitNextTrack(std::move(track));
+        bool submitNextTrack(const AnalyzerTrack& track) {
+            DEBUG_ASSERT(m_pThread);
+            return m_pThread->submitNextTrack(std::move(track));
         }
 
         void suspendThread() {
-            if (m_thread) {
-                m_thread->suspend();
+            if (m_pThread) {
+                m_pThread->suspend();
             }
         }
 
         void resumeThread() {
-            if (m_thread) {
-                m_thread->resume();
+            if (m_pThread) {
+                m_pThread->resume();
             }
         }
 
         void stopThread() {
-            if (m_thread) {
-                m_thread->stop();
+            if (m_pThread) {
+                m_pThread->stop();
             }
         }
 
         void onAnalyzerProgress(AnalyzerProgress analyzerProgress) {
-            DEBUG_ASSERT(m_thread);
+            DEBUG_ASSERT(m_pThread);
             m_analyzerProgress = analyzerProgress;
         }
 
         void onThreadExit() {
-            DEBUG_ASSERT(m_thread);
-            m_thread.reset();
+            DEBUG_ASSERT(m_pThread);
+            m_pThread.reset();
             m_analyzerProgress = kAnalyzerProgressUnknown;
         }
 
       private:
-        AnalyzerThread::Pointer m_thread;
+        AnalyzerThread::Pointer m_pThread;
         AnalyzerProgress m_analyzerProgress;
     };
 
@@ -142,15 +153,15 @@ class TrackAnalysisScheduler : public QObject {
     void emitProgressOrFinished();
 
     bool allTracksFinished() const {
-        return m_queuedTrackIds.empty() &&
+        return m_queuedTracks.empty() &&
                 m_pendingTrackIds.empty();
     }
 
-    Library* m_library;
+    const std::unique_ptr<const TrackAnalysisSchedulerEnvironment> m_pEnvironment;
 
     std::vector<Worker> m_workers;
 
-    std::deque<TrackId> m_queuedTrackIds;
+    std::deque<AnalyzerScheduledTrack> m_queuedTracks;
 
     // Tracks that have already been submitted to workers
     // and not yet reported back as finished.

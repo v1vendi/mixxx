@@ -3,30 +3,29 @@
 #include "library/treeitem.h"
 #include "moc_treeitemmodel.cpp"
 
-/*
- * Just a word about how the TreeItem objects and TreeItemModels are used in general:
- * TreeItems are used by the TreeItemModel class to display tree
- * structures in the sidebar.
- *
- * The constructor has 4 arguments:
- * 1. argument represents a name shown in the sidebar view later on
- * 2. argument represents the absolute path of this tree item
- * 3. argument is a library feature object.
- *    This is necessary because in sidebar.cpp we handle 'activateChid' events
- * 4. the parent TreeItem object
- *    The constructor does not add this TreeItem object to the parent's child list
- *
- * In case of no arguments, the standard constructor creates a
- * root item that is not visible in the sidebar.
- *
- * Once the TreeItem objects are inserted to models, the models take care of their
- * deletion.
- *
- * Examples on how to use TreeItem and TreeItemModels can be found in
- * - playlistfeature.cpp
- * - cratefeature.cpp
- * - *feature.cpp
- */
+// Just a word about how the TreeItem objects and TreeItemModels are used in general:
+// TreeItems are used by the TreeItemModel class to display tree
+// structures in the sidebar.
+//
+// The constructor has 4 arguments:
+// 1. argument represents a name shown in the sidebar view later on
+// 2. argument represents the absolute path of this tree item
+// 3. argument is a library feature object.
+//    This is necessary because in sidebar.cpp we handle 'activateChid' events
+// 4. the parent TreeItem object
+//    The constructor does not add this TreeItem object to the parent's child list
+//
+// In case of no arguments, the standard constructor creates a
+// root item that is not visible in the sidebar.
+//
+// Once the TreeItem objects are inserted to models, the models take care of their
+// deletion.
+//
+// Examples on how to use TreeItem and TreeItemModels can be found in
+// - playlistfeature.cpp
+// - cratefeature.cpp
+// - *feature.cpp
+
 TreeItemModel::TreeItemModel(QObject *parent)
         : QAbstractItemModel(parent),
           m_pRootItem(std::make_unique<TreeItem>()) {
@@ -35,9 +34,8 @@ TreeItemModel::TreeItemModel(QObject *parent)
 TreeItemModel::~TreeItemModel() {
 }
 
-//Our Treeview Model supports exactly a single column
-int TreeItemModel::columnCount(const QModelIndex &parent) const {
-    Q_UNUSED(parent);
+// Our Treeview Model supports exactly a single column
+int TreeItemModel::columnCount(const QModelIndex&) const {
     return 1;
 }
 
@@ -96,14 +94,11 @@ Qt::ItemFlags TreeItemModel::flags(const QModelIndex &index) const {
     }
 }
 
-QVariant TreeItemModel::headerData(int section, Qt::Orientation orientation, int role) const {
-    Q_UNUSED(section);
-    Q_UNUSED(orientation);
-    Q_UNUSED(role);
+QVariant TreeItemModel::headerData(int, Qt::Orientation, int) const {
     return QVariant();
 }
 
-QModelIndex TreeItemModel::index(int row, int column, const QModelIndex &parent) const {
+QModelIndex TreeItemModel::index(int row, int column, const QModelIndex& parent) const {
     if (!hasIndex(row, column, parent)) {
         return QModelIndex();
     }
@@ -144,19 +139,17 @@ int TreeItemModel::rowCount(const QModelIndex& parent) const {
         return 0;
     }
 
-    TreeItem* parentItem;
+    TreeItem* pParentItem;
     if (parent.isValid()) {
-        parentItem = static_cast<TreeItem*>(parent.internalPointer());
+        pParentItem = static_cast<TreeItem*>(parent.internalPointer());
     } else {
-        parentItem = getRootItem();
+        pParentItem = getRootItem();
     }
-    return parentItem->childRows();
+    return pParentItem->childRows();
 }
 
-/**
- * Populates the model and notifies the view.
- * Call this method first, before you do call any other methods.
- */
+// Populates the model and notifies the view.
+// Call this method first, before you do call any other methods.
 TreeItem* TreeItemModel::setRootItem(std::unique_ptr<TreeItem> pRootItem) {
     beginResetModel();
     m_pRootItem = std::move(pRootItem);
@@ -168,24 +161,24 @@ const QModelIndex TreeItemModel::getRootIndex() {
     return createIndex(0, 0, getRootItem());
 }
 
-/**
- * Before you can resize the data model dynamically by using 'insertRows' and 'removeRows'
- * make sure you have initialized
- */
+// Before you can resize the data model dynamically by using 'insertRows' and 'removeRows'
+// make sure you have initialized.
 void TreeItemModel::insertTreeItemRows(
-        QList<TreeItem*>& rows,
+        std::vector<std::unique_ptr<TreeItem>>&& rows,
         int position,
         const QModelIndex& parent) {
-    if (rows.isEmpty()) {
+    if (rows.empty()) {
         return;
     }
 
     TreeItem* pParentItem = getItem(parent);
-    DEBUG_ASSERT(pParentItem != nullptr);
+    VERIFY_OR_DEBUG_ASSERT(pParentItem != nullptr) {
+        qWarning() << "TreeItemModel::insertTreeItemRows: parent item invalid, abort.";
+        return;
+    }
 
-    beginInsertRows(parent, position, position + rows.size() - 1);
-    pParentItem->insertChildren(position, rows);
-    DEBUG_ASSERT(rows.isEmpty());
+    beginInsertRows(parent, position, position + static_cast<int>(rows.size()) - 1);
+    pParentItem->insertChildren(position, std::move(rows));
     endInsertRows();
 }
 
@@ -220,4 +213,9 @@ void TreeItemModel::triggerRepaint() {
     QModelIndex left = index(0, 0);
     QModelIndex right = index(rowCount() - 1, columnCount() - 1);
     emit dataChanged(left, right);
+
+    // Also include the root item in case this has been called in order to
+    // enforce FontRole updates via TreeItem::isBold()
+    QModelIndex rootIdx = getRootIndex();
+    emit dataChanged(rootIdx, rootIdx);
 }

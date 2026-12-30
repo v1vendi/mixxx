@@ -1,13 +1,17 @@
 #include "widget/wbeatspinbox.h"
 
-#include <QLineEdit>
+#include <QKeyEvent>
+#include <QRegularExpression>
 
 #include "control/controlobject.h"
 #include "control/controlproxy.h"
 #include "moc_wbeatspinbox.cpp"
+#include "skin/legacy/skincontext.h"
 #include "util/math.h"
 
-QRegExp WBeatSpinBox::s_regexpBlacklist("[^0-9.,/ ]");
+namespace {
+const QRegularExpression kBlockListRegex(QStringLiteral("[^0-9.,/ ]"));
+} // namespace
 
 WBeatSpinBox::WBeatSpinBox(QWidget* parent,
         const ConfigKey& configKey,
@@ -38,8 +42,7 @@ WBeatSpinBox::WBeatSpinBox(QWidget* parent,
     m_valueControl.connectValueChanged(this, &WBeatSpinBox::slotControlValueChanged);
 }
 
-void WBeatSpinBox::setup(const QDomNode& node, const SkinContext& context) {
-    Q_UNUSED(node);
+void WBeatSpinBox::setup(const QDomNode&, const SkinContext& context) {
     m_scaleFactor = context.getScaleFactor();
     qobject_cast<WBeatLineEdit*>(lineEdit())->setScaleFactor(m_scaleFactor);
 }
@@ -50,25 +53,14 @@ void WBeatSpinBox::stepBy(int steps) {
     QString temp = text();
     int cursorPos = lineEdit()->cursorPosition();
     if (validate(temp, cursorPos) == QValidator::Acceptable) {
-        double editValue = valueFromText(temp);
-        newValue = editValue * pow(2, steps);
-        if (newValue < minimum() || newValue > maximum()) {
-            // don't clamp the value here to not fall out of a measure
-            newValue = editValue;
-        }
+        newValue = valueFromText(temp) * pow(2, steps);
     } else {
         // here we have an unacceptable edit, going back to the old value first
         newValue = oldValue;
     }
     // Do not call QDoubleSpinBox::setValue directly in case
     // the new value of the ControlObject needs to be confirmed.
-    // Curiously, m_valueControl.set() does not cause slotControlValueChanged
-    // to execute for beatjump_size, so call QDoubleSpinBox::setValue in this function.
     m_valueControl.set(newValue);
-    double coValue = m_valueControl.get();
-    if (coValue != value()) {
-        setValue(coValue);
-    }
     selectAll();
 }
 
@@ -199,9 +191,9 @@ double WBeatSpinBox::valueFromText(const QString& text) const {
             + locale().toDouble(sNumerator) / locale().toDouble(sDenominator);
 }
 
-QValidator::State WBeatSpinBox::validate(QString& input, int& pos) const {
-    Q_UNUSED(pos);
-    if (input.contains(s_regexpBlacklist)) {
+QValidator::State WBeatSpinBox::validate(QString& input, int&) const {
+    QRegularExpressionMatch blockListMatch = kBlockListRegex.match(input);
+    if (blockListMatch.hasMatch()) {
         return QValidator::Invalid;
     }
     if (input.isEmpty()) {
@@ -289,6 +281,19 @@ bool WBeatSpinBox::event(QEvent* pEvent) {
         }
     }
     return QDoubleSpinBox::event(pEvent);
+}
+
+void WBeatSpinBox::keyPressEvent(QKeyEvent* pEvent) {
+    // By default, Return & Enter keys apply the current value.
+    // Additionally, move focus back to the previously focused library widget.
+    if (pEvent->key() == Qt::Key_Return ||
+            pEvent->key() == Qt::Key_Enter ||
+            pEvent->key() == Qt::Key_Escape) {
+        QDoubleSpinBox::keyPressEvent(pEvent);
+        ControlObject::set(ConfigKey("[Library]", "refocus_prev_widget"), 1);
+        return;
+    }
+    QDoubleSpinBox::keyPressEvent(pEvent);
 }
 
 bool WBeatLineEdit::event(QEvent* pEvent) {

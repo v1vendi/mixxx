@@ -1,16 +1,21 @@
 #pragma once
 
 #include <QMap>
-#include <QMutex>
+#include <QRecursiveMutex>
 #include <QStackedWidget>
 #include <QString>
-#include <QEvent>
 
+#include "library/library_decl.h"
 #include "library/libraryview.h"
-#include "skin/skincontext.h"
+#include "skin/legacy/skincontext.h"
+#include "waveform/renderers/waveformsignalcolors.h"
 #include "widget/wbasewidget.h"
 
-class KeyboardEventFilter;
+class LibraryView;
+class WTrackTableView;
+class TrackId;
+class QDomNode;
+class SkinContext;
 
 class WLibrary : public QStackedWidget, public WBaseWidget {
     Q_OBJECT
@@ -26,8 +31,17 @@ class WLibrary : public QStackedWidget, public WBaseWidget {
     // registration was successful. Registered widget must implement the
     // LibraryView interface.
     bool registerView(const QString& name, QWidget* view);
-
+    void setFeaturePageFont(const QFont& font);
     LibraryView* getActiveView() const;
+    WTrackTableView* getCurrentTrackTableView() const;
+    // This returns true if the current view is or has a WTracksTableView and
+    // contains trackId, otherwise false.
+    // This is primarily used to disable the "Select track in library" track menu action
+    // to avoid unintended behaviour if the current view has no tracks table.
+    bool isTrackInCurrentView(const TrackId& trackId);
+
+    void saveCurrentViewState() const;
+    void restoreCurrentViewState() const;
 
     // Alpha value for row color background
     static constexpr double kDefaultTrackTableBackgroundColorOpacity = 0.125; // 12.5% opacity
@@ -42,24 +56,32 @@ class WLibrary : public QStackedWidget, public WBaseWidget {
         return m_bShowButtonText;
     }
 
+    WaveformSignalColors getOverviewSignalColors() const {
+        return m_overviewSignalColors;
+    }
+
+  signals:
+    FocusWidget setLibraryFocus(FocusWidget newFocus,
+            Qt::FocusReason focusReason = Qt::OtherFocusReason);
+
   public slots:
     // Show the view registered with the given name. Does nothing if the current
     // view is the specified view, or if the name does not specify any
     // registered view.
     void switchToView(const QString& name);
+    void slotSelectTrackInActiveTrackView(const TrackId& trackId);
+    void pasteFromSidebar();
 
     void search(const QString&);
 
   protected:
     bool event(QEvent* pEvent) override;
+    void keyPressEvent(QKeyEvent* event) override;
 
   private:
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     QRecursiveMutex m_mutex;
-#else
-    QMutex m_mutex;
-#endif
     QMap<QString, QWidget*> m_viewMap;
     double m_trackTableBackgroundColorOpacity;
     bool m_bShowButtonText;
+    WaveformSignalColors m_overviewSignalColors;
 };

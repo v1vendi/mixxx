@@ -20,37 +20,33 @@
         <SizePolicy>min,me</SizePolicy>
         <Children>
 
-          <WidgetGroup><!-- BPM + rate + Tap overlay-->
-            <ObjectName>BpmRateTapContainer</ObjectName>
+          <!-- [BPM + rate + Tap overlay] + SyncBox -->
+          <!-- We want the BPM display/edit box to be aligned with the Sync controls.
+               Since size policies are hard to control with the stacked BPM display/edit layout,
+               we put this into a separate container. -->
+          <WidgetGroup>
+            <ObjectName>BpmTapSyncContainer</ObjectName>
             <Layout>vertical</Layout>
-            <SizePolicy>min,me</SizePolicy>
-            <MaximumSize>,46</MaximumSize>
+            <SizePolicy>min,min</SizePolicy>
             <Children>
+
               <WidgetGroup>
                 <ObjectName>BpmTapContainer</ObjectName>
-                <Layout>stacked</Layout>
-                <Size>57f,-1me</Size>
+                <!-- same width as total width of SyncBox children (40 + 22) -->
+                <Size>62f,42f</Size>
                 <Children>
-                  <!-- In order to make the bpm display tappable, we use an old-style
-                  widget group and put the bpm pushbutton on top of the display. -->
-                  <PushButton>
-                    <TooltipId>bpm_tap_visual_bpm</TooltipId>
-                    <ObjectName>BpmTap</ObjectName>
-                    <Size>57f,-1me</Size>
-                    <NumberStates>1</NumberStates>
-                    <Connection>
-                      <ConfigKey><Variable name="Group"/>,bpm_tap</ConfigKey>
-                    </Connection>
-                  </PushButton>
-                  <WidgetGroup><!-- BPM + rate -->
+                  <!-- BPM + rate -->
+                  <WidgetGroup>
                     <ObjectName>AlignCenter</ObjectName>
+                    <Pos>0,0</Pos>
                     <Layout>vertical</Layout>
-                    <Size>57f,-1me</Size>
+                    <Size>62f,-1me</Size>
                     <Children>
                       <Number>
                         <ObjectName>BpmText</ObjectName>
                         <TooltipId>visual_bpm</TooltipId>
-                        <Size>57f,22f</Size>
+                        <Size>62f,22f</Size>
+                        <Alignment>center</Alignment>
                         <NumberOfDigits>2</NumberOfDigits>
                         <Connection>
                           <ConfigKey><Variable name="Group"/>,visual_bpm</ConfigKey>
@@ -59,56 +55,56 @@
                       <NumberRate>
                         <TooltipId>rate_display</TooltipId>
                         <ObjectName>RateText</ObjectName>
+                        <Alignment>center</Alignment>
                         <Channel><Variable name="ChanNum" /></Channel>
                         <NumberOfDigits>2</NumberOfDigits>
                       </NumberRate>
                     </Children>
                   </WidgetGroup>
+                  <!-- invisible Tempo/BPM editor on top of BPM/rate displays -->
+                  <BpmEditor>
+                    <TooltipId>visual_bpm_edit</TooltipId>
+                    <Pos>0,0</Pos>
+                    <Size>62f,42f</Size>
+                    <Group><Variable name="Group"/></Group>
+                  </BpmEditor>
                 </Children>
-              </WidgetGroup>
-            </Children>
-          </WidgetGroup><!-- BpmRateTapContainer -->
+              </WidgetGroup><!-- BpmTapContainer -->
 
-          <WidgetGroup>
-            <ObjectName>SyncBox</ObjectName>
-            <Layout>vertical</Layout>
-            <SizePolicy>min,min</SizePolicy>
-            <Children>
-              <Template src="skin:/controls/button_2state_right.xml">
-                <SetVariable name="TooltipId">sync_enabled</SetVariable>
-                <SetVariable name="ObjectName">SyncDeck</SetVariable>
-                <SetVariable name="Size">48f,22f</SetVariable>
-                <SetVariable name="BtnSize">sync</SetVariable>
-                <SetVariable name="ConfigKey"><Variable name="Group"/>,sync_enabled</SetVariable>
-                <SetVariable name="ConfigKeyRight"><Variable name="Group"/>,sync_master</SetVariable>
-              </Template>
-              <PushButton>
-                  <TooltipId>sync_master</TooltipId>
-                  <ObjectName>SyncLeader</ObjectName>
-                  <Size>48f,22f</Size>
-                  <NumberStates>3</NumberStates>
-                  <State>
-                      <Number>0</Number>
-                      <Unpressed scalemode="STRETCH">skin:/<Variable name="BtnScheme"/>/buttons/btn_<Variable name="BtnType"/>_sync.svg</Unpressed>
-                      <Pressed scalemode="STRETCH">skin:/<Variable name="BtnScheme"/>/buttons/btn_<Variable name="BtnType"/>_sync_active.svg</Pressed>
-                  </State>
-                  <State>
-                      <Number>1</Number>
-                      <Unpressed scalemode="STRETCH">skin:/<Variable name="BtnScheme"/>/buttons/btn_<Variable name="BtnType"/>_sync_active.svg</Unpressed>
-                      <Pressed scalemode="STRETCH">skin:/<Variable name="BtnScheme"/>/buttons/btn_<Variable name="BtnType"/>_sync_active.svg</Pressed>
-                  </State>
-                  <State>
-                      <Number>2</Number>
-                      <Unpressed scalemode="STRETCH">skin:/<Variable name="BtnScheme"/>/buttons/btn_<Variable name="BtnType"/>_sync_active.svg</Unpressed>
-                      <Pressed scalemode="STRETCH">skin:/<Variable name="BtnScheme"/>/buttons/btn_<Variable name="BtnType"/>_sync_active.svg</Pressed>
-                  </State>
-                  <Connection>
-                      <ConfigKey><Variable name="Group"/>,sync_master</ConfigKey>
+              <WidgetGroup>
+                <ObjectName>SyncBox</ObjectName>
+                <Layout>horizontal</Layout>
+                <SizePolicy>min,min</SizePolicy>
+                <Children>
+                  <PushButton>
+                    <TooltipId>sync_enabled</TooltipId>
+                    <ObjectName>SyncDeck</ObjectName>
+                    <Size>40f,22f</Size>
+                    <NumberStates>2</NumberStates>
+                    <RightClickIsPushButton>true</RightClickIsPushButton>
+                    <Connection>
+                      <ConfigKey><Variable name="Group"/>,sync_enabled</ConfigKey>
                       <ButtonState>LeftButton</ButtonState>
-                  </Connection>
-              </PushButton>
+                    </Connection>
+                    <Connection>
+                      <ConfigKey><Variable name="Group"/>,sync_leader</ConfigKey>
+                      <ButtonState>RightButton</ButtonState>
+                    </Connection>
+                  </PushButton>
+                  <PushButton>
+                    <TooltipId>sync_leader</TooltipId>
+                    <ObjectName>SyncLeader</ObjectName>
+                    <Size>22f,22f</Size>
+                    <NumberStates>3</NumberStates>
+                    <Connection>
+                      <ConfigKey><Variable name="Group"/>,sync_leader</ConfigKey>
+                      <ButtonState>LeftButton</ButtonState>
+                    </Connection>
+                  </PushButton>
+                </Children>
+              </WidgetGroup><!-- SyncBox -->
             </Children>
-          </WidgetGroup>
+          </WidgetGroup><!-- BpmTapSyncContainer -->
 
           <WidgetGroup><Size>0min,0me</Size></WidgetGroup>
 
@@ -142,8 +138,8 @@
                         <Size>40f,119f</Size>
                         <Pos>5,2</Pos>
                         <TooltipId>rate</TooltipId>
-                        <Handle scalemode="STRETCH_ASPECT">skin:/<Variable name="SliderScheme"/>/sliders/knob_pitch_deck.svg</Handle>
-                        <Slider scalemode="STRETCH_ASPECT">skin:/<Variable name="SliderScheme"/>/sliders/slider_pitch_deck.svg</Slider>
+                        <Handle scalemode="STRETCH_ASPECT">skins:LateNight/<Variable name="SliderScheme"/>/sliders/knob_pitch_deck.svg</Handle>
+                        <Slider scalemode="STRETCH_ASPECT">skins:LateNight/<Variable name="SliderScheme"/>/sliders/slider_pitch_deck.svg</Slider>
                         <Horizontal>false</Horizontal>
                         <BarWidth><Variable name="BarWidth"/></BarWidth>
                         <BarMargins><Variable name="BarMarginPitch"/></BarMargins>
@@ -185,7 +181,7 @@
                     <Layout>vertical</Layout>
                     <SizePolicy>min,min</SizePolicy>
                     <Children>
-                      <Template src="skin:/controls/button_1state_right.xml">
+                      <Template src="skins:LateNight/controls/button_1state_right.xml">
                         <SetVariable name="TooltipId">rate_perm_up_rate_perm_up_small</SetVariable>
                         <SetVariable name="ObjectName">RatePermUp</SetVariable>
                         <SetVariable name="Size">26f,26f</SetVariable>
@@ -193,7 +189,7 @@
                         <SetVariable name="ConfigKeyRight"><Variable name="Group"/>,rate_perm_up_small</SetVariable>
                       </Template>
 
-                      <Template src="skin:/controls/button_1state_right.xml">
+                      <Template src="skins:LateNight/controls/button_1state_right.xml">
                         <SetVariable name="TooltipId">rate_temp_up_rate_temp_up_small</SetVariable>
                         <SetVariable name="ObjectName">RateTempUp</SetVariable>
                         <SetVariable name="Size">26f,26f</SetVariable>
@@ -201,7 +197,7 @@
                         <SetVariable name="ConfigKeyRight"><Variable name="Group"/>,rate_temp_up_small</SetVariable>
                       </Template>
 
-                      <Template src="skin:/controls/button_1state_right.xml">
+                      <Template src="skins:LateNight/controls/button_1state_right.xml">
                         <SetVariable name="TooltipId">rate_temp_down_rate_temp_down_small</SetVariable>
                         <SetVariable name="ObjectName">RateTempDown</SetVariable>
                         <SetVariable name="Size">26f,26f</SetVariable>
@@ -209,7 +205,7 @@
                         <SetVariable name="ConfigKeyRight"><Variable name="Group"/>,rate_temp_down_small</SetVariable>
                       </Template>
 
-                      <Template src="skin:/controls/button_1state_right.xml">
+                      <Template src="skins:LateNight/controls/button_1state_right.xml">
                         <SetVariable name="TooltipId">rate_perm_down_rate_perm_down_small</SetVariable>
                         <SetVariable name="ObjectName">RatePermDown</SetVariable>
                         <SetVariable name="Size">26f,26f</SetVariable>
@@ -228,7 +224,7 @@
                     <Layout>vertical</Layout>
                     <SizePolicy>min,min</SizePolicy>
                     <Children>
-                      <Template src="skin:/controls/button_1state_right.xml">
+                      <Template src="skins:LateNight/controls/button_1state_right.xml">
                         <SetVariable name="TooltipId">rate_perm_down_rate_perm_down_small</SetVariable>
                         <SetVariable name="ObjectName">RatePermDown</SetVariable>
                         <SetVariable name="Size">26f,26f</SetVariable>
@@ -236,7 +232,7 @@
                         <SetVariable name="ConfigKeyRight"><Variable name="Group"/>,rate_perm_down_small</SetVariable>
                       </Template>
 
-                      <Template src="skin:/controls/button_1state_right.xml">
+                      <Template src="skins:LateNight/controls/button_1state_right.xml">
                         <SetVariable name="TooltipId">rate_temp_down_rate_temp_down_small</SetVariable>
                         <SetVariable name="ObjectName">RateTempDownRev</SetVariable>
                         <SetVariable name="Size">26f,26f</SetVariable>
@@ -244,7 +240,7 @@
                         <SetVariable name="ConfigKeyRight"><Variable name="Group"/>,rate_temp_down_small</SetVariable>
                       </Template>
 
-                      <Template src="skin:/controls/button_1state_right.xml">
+                      <Template src="skins:LateNight/controls/button_1state_right.xml">
                         <SetVariable name="TooltipId">rate_temp_up_rate_temp_up_small</SetVariable>
                         <SetVariable name="ObjectName">RateTempUpRev</SetVariable>
                         <SetVariable name="Size">26f,26f</SetVariable>
@@ -252,7 +248,7 @@
                         <SetVariable name="ConfigKeyRight"><Variable name="Group"/>,rate_temp_up_small</SetVariable>
                       </Template>
 
-                      <Template src="skin:/controls/button_1state_right.xml">
+                      <Template src="skins:LateNight/controls/button_1state_right.xml">
                         <SetVariable name="TooltipId">rate_perm_up_rate_perm_up_small</SetVariable>
                         <SetVariable name="ObjectName">RatePermUp</SetVariable>
                         <SetVariable name="Size">26f,26f</SetVariable>

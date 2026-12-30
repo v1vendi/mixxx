@@ -2,16 +2,18 @@
 
 #include <QFont>
 #include <QStandardItemModel>
-#include <QWidget>
+#include <memory>
 
-#include "defs_urls.h"
-#include "library/library.h"
-#include "library/library_preferences.h"
+#include "library/library_decl.h"
 #include "preferences/dialog/dlgpreferencepage.h"
 #include "preferences/dialog/ui_dlgpreflibrarydlg.h"
 #include "preferences/usersettings.h"
+#include "util/parented_ptr.h"
 
-class DlgPrefLibrary : public DlgPreferencePage, public Ui::DlgPrefLibraryDlg  {
+class QWidget;
+class ControlProxy;
+
+class DlgPrefLibrary : public DlgPreferencePage, public Ui::DlgPrefLibraryDlg {
     Q_OBJECT
   public:
     enum class TrackDoubleClickAction : int {
@@ -21,11 +23,18 @@ class DlgPrefLibrary : public DlgPreferencePage, public Ui::DlgPrefLibraryDlg  {
         Ignore = 3,
     };
 
+    enum class CoverArtFetcherQuality {
+        Low = 0,
+        Medium = 1,
+        High = 2,
+        Highest = 3,
+    };
+
     DlgPrefLibrary(
             QWidget* pParent,
             UserSettingsPointer pConfig,
             std::shared_ptr<Library> pLibrary);
-    ~DlgPrefLibrary() override {}
+    ~DlgPrefLibrary() override;
 
     QUrl helpUrl() const override;
 
@@ -47,24 +56,38 @@ class DlgPrefLibrary : public DlgPreferencePage, public Ui::DlgPrefLibraryDlg  {
     void apply();
     void scanLibrary();
     void requestAddDir(const QString& dir);
-    void requestRemoveDir(const QString& dir, Library::RemovalType removalType);
+    void requestRemoveDir(const QString& dir, LibraryRemovalType removalType);
     void requestRelocateDir(const QString& currentDir, const QString& newDir);
 
   private slots:
     void slotRowHeightValueChanged(int);
     void slotSelectFont();
-    void slotSyncTrackMetadataExportToggled();
+    void slotSyncTrackMetadataToggled();
     void slotSearchDebouncingTimeoutMillisChanged(int);
+    void slotBpmRangeSelected(int index);
+    void slotBpmColumnPrecisionChanged(int bpmPrecision);
     void slotSeratoMetadataExportClicked(bool);
+    void slotDateFormatIndexChanged(int index);
+    void slotDateFormatChanged(const QString& text);
 
   private:
-    void initializeDirList();
+    void populateDirList();
     void setLibraryFont(const QFont& font);
+    void resetLibraryFont();
+    void updateSearchLineEditHistoryOptions();
+    void setSeratoMetadataEnabled(bool shouldSyncTrackMetadata);
+    void updateDateFormatPreview();
 
     QStandardItemModel m_dirListModel;
     UserSettingsPointer m_pConfig;
     std::shared_ptr<Library> m_pLibrary;
     bool m_bAddedDirectory;
+    bool m_bRelocatedDirectory;
     QFont m_originalTrackTableFont;
     int m_iOriginalTrackTableRowHeight;
+    // Listen to rate range changes in order to update the fuzzy BPM range
+    parented_ptr<ControlProxy> m_pRateRangeDeck1;
+
+    QString m_dateFormat;
+    QString m_lastCustomDateFormat;
 };

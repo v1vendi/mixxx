@@ -3,9 +3,7 @@
 #include <QLayout>
 
 #include "moc_wsingletoncontainer.cpp"
-#include "skin/skincontext.h"
-#include "util/assert.h"
-#include "widget/wlibrary.h"
+#include "skin/legacy/skincontext.h"
 
 WSingletonContainer::WSingletonContainer(QWidget* pParent)
         : WWidgetGroup(pParent), m_pWidget(nullptr), m_pLayout(nullptr) { }
@@ -20,24 +18,23 @@ void WSingletonContainer::setup(const QDomNode& node, const SkinContext& context
     QDomElement containerNode = node.toElement();
     QString objectName;
     if (!context.hasNodeSelectString(node, "ObjectName", &objectName)) {
-        SKIN_WARNING(node, context)
-                << "Need objectName attribute for Singleton tag";
+        SKIN_WARNING(node, context, QStringLiteral("Need ObjectName attribute for Singleton tag"));
         return;
     }
     if (objectName.isEmpty()) {
-        SKIN_WARNING(node, context)
-                << "Singleton tag's ObjectName is empty";
+        SKIN_WARNING(node, context, QStringLiteral("Singleton tag's ObjectName is empty"));
         return;
     }
     m_pWidget = context.getSingletonWidget(objectName);
     if (m_pWidget == nullptr) {
-        SKIN_WARNING(node, context)
-                << "Asked for an unknown singleton widget:" << objectName;
+        SKIN_WARNING(node,
+                context,
+                QStringLiteral("Asked for an unknown singleton widget: %1")
+                        .arg(objectName));
     }
 }
 
-void WSingletonContainer::showEvent(QShowEvent* event) {
-    Q_UNUSED(event);
+void WSingletonContainer::showEvent(QShowEvent*) {
     if (m_pWidget) {
         // The widget's current parent is some other SingletonContainer,
         // or some other widget in the skin if the widget has been newly

@@ -356,7 +356,7 @@
         </layout>
        </widget>
       </item>
-      <item row="3" column="1">
+      <item row="4" column="0" colspan="2">
        <widget class="QGroupBox" name="groupBoxMetadata">
         <property name="title">
          <string>Metadata</string>
@@ -376,6 +376,9 @@
            </item>
            <item row="0" column="1">
             <widget class="QLineEdit" name="metadata_format">
+             <property name="toolTip">
+               <string>Available fields: $artist, $title, $year, $album, $genre, $bpm</string>
+             </property>
              <property name="text">
               <string notr="true">$artist - $title</string>
              </property>
@@ -466,7 +469,7 @@
         </layout>
        </widget>
       </item>
-      <item row="3" column="0">
+      <item row="3" column="0" colspan="2">
        <widget class="QGroupBox" name="groupBoxStreamInfo">
         <property name="minimumSize">
          <size>

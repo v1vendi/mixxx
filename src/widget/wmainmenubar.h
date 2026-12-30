@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QAction>
 #include <QList>
 #include <QMenuBar>
 #include <QObject>
@@ -9,6 +8,9 @@
 #include "control/controlproxy.h"
 #include "preferences/configobject.h"
 #include "preferences/usersettings.h"
+
+class QAction;
+class KeyboardEventFilter;
 
 class VisibilityControlConnection : public QObject {
     Q_OBJECT
@@ -33,8 +35,13 @@ class VisibilityControlConnection : public QObject {
 class WMainMenuBar : public QMenuBar {
     Q_OBJECT
   public:
-    WMainMenuBar(QWidget* pParent, UserSettingsPointer pConfig,
-                 ConfigObject<ConfigValueKbd>* pKbdConfig);
+    WMainMenuBar(QWidget* pParent,
+            UserSettingsPointer pConfig,
+            std::shared_ptr<KeyboardEventFilter> pKbd);
+#ifndef __APPLE__
+    void hideMenuBar();
+    void showMenuBar();
+#endif
 
   public slots:
     void onLibraryScanStarted();
@@ -49,6 +56,9 @@ class WMainMenuBar : public QMenuBar {
     void onVinylControlDeckEnabledStateChange(int deck, bool enabled);
     void onNumberOfDecksChanged(int decks);
     void onKeywheelChange(int state);
+#ifndef __APPLE__
+    void slotToggleMenuBar();
+#endif
 
   signals:
     void createCrate();
@@ -59,6 +69,10 @@ class WMainMenuBar : public QMenuBar {
 #ifdef __ENGINEPRIME__
     void exportLibrary();
 #endif
+    void searchInCurrentView();
+    void searchInAllTracks();
+    void showAutoDJ();
+    void menubarAutoHideChanged(bool autohide);
     void showAbout();
     void showKeywheel(bool visible);
     void showPreferences();
@@ -81,18 +95,27 @@ class WMainMenuBar : public QMenuBar {
     void internalOnNewSkinAboutToLoad();
 
   private slots:
+#ifndef __APPLE__
+    void slotAutoHideMenuBarToggled(bool autoHide);
+#endif
     void slotDeveloperStatsExperiment(bool enable);
     void slotDeveloperStatsBase(bool enable);
     void slotDeveloperDebugger(bool toggle);
-    void slotVisitUrl(const QString& url);
+    void slotVisitUrl(const QUrl& url);
 
   private:
     void initialize();
+#ifndef __APPLE__
+    /// this ensures the menubar is shown when a menu hotkey is pressed
+    /// while the menubar is hidden
+    void connectMenuToSlotShowMenuBar(const QMenu* pMenu);
+#endif
     void createVisibilityControl(QAction* pAction, const ConfigKey& key);
 
     UserSettingsPointer m_pConfig;
     QAction* m_pViewKeywheel;
-    ConfigObject<ConfigValueKbd>* m_pKbdConfig;
+    // TODO KeyboardEventFilterPointer ??
+    std::shared_ptr<KeyboardEventFilter> m_pKeyboard;
     QList<QAction*> m_loadToDeckActions;
     QList<QAction*> m_vinylControlEnabledActions;
 };

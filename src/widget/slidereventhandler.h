@@ -42,9 +42,9 @@ class SliderEventHandler {
     void mouseMoveEvent(T* pWidget, QMouseEvent* e) {
         if (!m_bRightButtonPressed) {
             if (m_bHorizontal) {
-                m_dPos = e->x() - m_dHandleLength / 2;
+                m_dPos = e->position().x() - m_dHandleLength / 2;
             } else {
-                m_dPos = e->y() - m_dHandleLength / 2;
+                m_dPos = e->position().y() - m_dHandleLength / 2;
             }
 
             m_dPos = m_dStartHandlePos + (m_dPos - m_dStartMousePos);
@@ -81,12 +81,18 @@ class SliderEventHandler {
                 m_bRightButtonPressed = true;
             } else {
                 if (m_bHorizontal) {
-                    m_dStartMousePos = e->x() - m_dHandleLength / 2;
+                    m_dStartMousePos = e->position().x() - m_dHandleLength / 2;
                 } else {
-                    m_dStartMousePos = e->y() - m_dHandleLength / 2;
+                    m_dStartMousePos = e->position().y() - m_dHandleLength / 2;
                 }
                 m_dStartHandlePos = m_dPos;
             }
+        }
+    }
+
+    void mouseDoubleClickEvent(T* pWidget, QMouseEvent* e) {
+        if (e->button() == Qt::LeftButton) {
+            pWidget->resetControlParameter();
         }
     }
 
@@ -149,8 +155,7 @@ class SliderEventHandler {
         }
     }
 
-    void resizeEvent(T* pWidget, QResizeEvent* pEvent) {
-        Q_UNUSED(pEvent);
+    void resizeEvent(T* pWidget, QResizeEvent*) {
         // m_dSliderLength and m_dHandleLength are explicitly updated.
         m_dPos = parameterToPosition(pWidget->getControlParameter());
         m_dOldParameter = -1;

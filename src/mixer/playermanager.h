@@ -1,9 +1,11 @@
 #pragma once
 
+#include <gtest/gtest_prod.h>
+
 #include <QList>
 #include <QMap>
-#include <QMutex>
 #include <QObject>
+#include <QRecursiveMutex>
 
 #include "analyzer/trackanalysisscheduler.h"
 #include "engine/channelhandle.h"
@@ -17,48 +19,53 @@ class BaseTrackPlayer;
 class ControlObject;
 class Deck;
 class EffectsManager;
-class EngineMaster;
+class EngineMixer;
 class Library;
 class Microphone;
 class PreviewDeck;
 class Sampler;
 class SamplerBank;
 class SoundManager;
-class VisualsManager;
 class ControlProxy;
 
 // For mocking PlayerManager
-class PlayerManagerInterface {
+class PlayerManagerInterface : public QObject {
+    Q_OBJECT
   public:
     virtual ~PlayerManagerInterface() = default;
 
     virtual BaseTrackPlayer* getPlayer(const QString& group) const = 0;
     virtual BaseTrackPlayer* getPlayer(const ChannelHandle& channelHandle) const = 0;
 
-    // Get the deck by its deck number. Decks are numbered starting with 1.
-    virtual Deck* getDeck(unsigned int player) const = 0;
+    // Get the deck as BaseTrackPlayer by its deck index
+    // to allow unit test to return a mocked Deck
+    virtual BaseTrackPlayer* getDeckBase(int deckIndex) const = 0;
 
-    virtual unsigned int numberOfDecks() const = 0;
+    virtual int numberOfDecks() const = 0;
 
-    // Get the preview deck by its deck number. Preview decks are numbered
-    // starting with 1.
-    virtual PreviewDeck* getPreviewDeck(unsigned int libPreviewPlayer) const = 0;
+    // Get the preview deck by its index.
+    virtual PreviewDeck* getPreviewDeck(int previewPlayerIndex) const = 0;
 
-    virtual unsigned int numberOfPreviewDecks() const = 0;
+    virtual int numberOfPreviewDecks() const = 0;
 
-    // Get the sampler by its number. Samplers are numbered starting with 1.
-    virtual Sampler* getSampler(unsigned int sampler) const = 0;
+    // Get the sampler by its index
+    virtual Sampler* getSampler(int samplerIndex) const = 0;
 
-    virtual unsigned int numberOfSamplers() const = 0;
+    virtual int numberOfSamplers() const = 0;
+
+  signals:
+    // Emitted when the number of decks changes.
+    void numberOfDecksChanged(int decks);
+    void numberOfSamplersChanged(int samplers);
 };
 
-class PlayerManager : public QObject, public PlayerManagerInterface {
+class PlayerManager : public PlayerManagerInterface {
     Q_OBJECT
   public:
     PlayerManager(UserSettingsPointer pConfig,
             SoundManager* pSoundManager,
             EffectsManager* pEffectsManager,
-            EngineMaster* pEngine);
+            EngineMixer* pEngine);
     ~PlayerManager() override;
 
     // Add a deck to the PlayerManager
@@ -101,28 +108,27 @@ class PlayerManager : public QObject, public PlayerManagerInterface {
     // Get a BaseTrackPlayer (Deck, Sampler or PreviewDeck) by its handle.
     BaseTrackPlayer* getPlayer(const ChannelHandle& handle) const override;
 
-    // Get the deck by its deck number. Decks are numbered starting with 1.
-    Deck* getDeck(unsigned int player) const override;
+    // Get the deck by its index.
+    Deck* getDeck(int deckIndex) const;
+    BaseTrackPlayer* getDeckBase(int deckIndex) const override;
+
     // Return the number of players. Thread-safe.
-    static unsigned int numDecks();
-    unsigned int numberOfDecks() const override {
-        return numDecks();
-    }
+    int numberOfDecks() const override;
 
-    PreviewDeck* getPreviewDeck(unsigned int libPreviewPlayer) const override;
+    // Get the preview deck by its index.
+    PreviewDeck* getPreviewDeck(int previewDeckIndex) const override;
     // Return the number of preview decks. Thread-safe.
-    static unsigned int numPreviewDecks();
-    unsigned int numberOfPreviewDecks() const override {
-        return numPreviewDecks();
-    }
+    int numberOfPreviewDecks() const override;
 
-    // Get the sampler by its number. Samplers are numbered starting with 1.
-    Sampler* getSampler(unsigned int sampler) const override;
+    // Get the sampler by its index.
+    Sampler* getSampler(int samplerIndex) const override;
     // Return the number of samplers. Thread-safe.
-    static unsigned int numSamplers();
-    unsigned int numberOfSamplers() const override {
-        return numSamplers();
-    }
+    int numberOfSamplers() const override;
+
+    // Returns the track that was last ejected or unloaded. Can return nullptr or
+    // invalid TrackId in case of error.
+    TrackPointer getLastEjectedTrack() const;
+    TrackPointer getSecondLastEjectedTrack() const;
 
     // Get the microphone by its number. Microphones are numbered starting with 1.
     Microphone* getMicrophone(unsigned int microphone) const;
@@ -139,19 +145,35 @@ class PlayerManager : public QObject, public PlayerManagerInterface {
     // Returns the group for the ith sampler where i is zero indexed
     static QString groupForSampler(int i) {
         DEBUG_ASSERT(i >= 0);
-        return QStringLiteral("[Sampler") + QString::number(i + 1) + ']';
+        return QStringLiteral("[Sampler") + QString::number(i + 1) + QChar(']');
     }
 
     // Returns the group for the ith deck where i is zero indexed
     static QString groupForDeck(int i) {
         DEBUG_ASSERT(i >= 0);
-        return QStringLiteral("[Channel") + QString::number(i + 1) + ']';
+        return QStringLiteral("[Channel") + QString::number(i + 1) + QChar(']');
     }
+
+#ifdef __STEM__
+    // Returns the group for the deck and stem where deckIndex and stemIndex are zero based
+    static QString groupForDeckStem(int deckIdx, int stemIdx) {
+        DEBUG_ASSERT(deckIdx >= 0 && stemIdx >= 0 && stemIdx < mixxx::kMaxSupportedStems);
+        return QStringLiteral("[Channel") + QString::number(deckIdx + 1) +
+                QStringLiteral("_Stem") + QChar('1' + stemIdx) + QChar(']');
+    }
+
+    // Returns the group for the deck and stem where deckIndex and stemInde are zero based
+    static QString groupForDeckStem(const QString& channel, int stemIdx) {
+        DEBUG_ASSERT(!channel.isEmpty() && stemIdx >= 0 && stemIdx < mixxx::kMaxSupportedStems);
+        return channel.chopped(1) +
+                QStringLiteral("_Stem") + QChar('1' + stemIdx) + QChar(']');
+    }
+#endif
 
     // Returns the group for the ith PreviewDeck where i is zero indexed
     static QString groupForPreviewDeck(int i) {
         DEBUG_ASSERT(i >= 0);
-        return QStringLiteral("[PreviewDeck") + QString::number(i + 1) + ']';
+        return QStringLiteral("[PreviewDeck") + QString::number(i + 1) + QChar(']');
     }
 
     // Returns the group for the ith Microphone where i is zero indexed
@@ -161,7 +183,7 @@ class PlayerManager : public QObject, public PlayerManagerInterface {
         // the group [Microphone]. For backwards compatibility we keep it that
         // way.
         if (i > 0) {
-            return QStringLiteral("[Microphone") + QString::number(i + 1) + ']';
+            return QStringLiteral("[Microphone") + QString::number(i + 1) + QChar(']');
         } else {
             return QStringLiteral("[Microphone]");
         }
@@ -170,21 +192,27 @@ class PlayerManager : public QObject, public PlayerManagerInterface {
     // Returns the group for the ith Auxiliary where i is zero indexed
     static QString groupForAuxiliary(int i) {
         DEBUG_ASSERT(i >= 0);
-        return QStringLiteral("[Auxiliary") + QString::number(i + 1) + ']';
+        return QStringLiteral("[Auxiliary") + QString::number(i + 1) + QChar(']');
     }
-
-    static QAtomicPointer<ControlProxy> m_pCOPNumDecks;
-    static QAtomicPointer<ControlProxy> m_pCOPNumSamplers;
-    static QAtomicPointer<ControlProxy> m_pCOPNumPreviewDecks;
 
   public slots:
     // Slots for loading tracks into a Player, which is either a Sampler or a Deck
-    void slotLoadTrackToPlayer(TrackPointer pTrack, const QString& group, bool play = false);
-    void slotLoadToPlayer(const QString& location, const QString& group);
+#ifdef __STEM__
+    void slotLoadTrackToPlayer(TrackPointer pTrack,
+            const QString& group,
+            mixxx::StemChannelSelection stemMask,
+            bool play);
+#else
+    void slotLoadTrackToPlayer(TrackPointer pTrack, const QString& group, bool play);
+#endif
+    void slotLoadLocationToPlayer(const QString& location, const QString& group, bool play);
+    void slotLoadLocationToPlayerMaybePlay(const QString& location, const QString& group);
+
     void slotCloneDeck(const QString& source_group, const QString& target_group);
 
     // Slots for loading tracks to decks
     void slotLoadTrackIntoNextAvailableDeck(TrackPointer pTrack);
+    void slotLoadLocationIntoNextAvailableDeck(const QString& location, bool play = false);
     // Loads the location to the deck. deckNumber is 1-indexed
     void slotLoadToDeck(const QString& location, int deckNumber);
 
@@ -201,6 +229,10 @@ class PlayerManager : public QObject, public PlayerManagerInterface {
     void slotChangeNumMicrophones(double v);
     void slotChangeNumAuxiliaries(double v);
 
+  protected slots:
+    FRIEND_TEST(PlayerManagerTest, UnEjectInvalidTrackIdTest);
+    void slotSaveEjectedTrack(TrackPointer track);
+
   private slots:
     void slotAnalyzeTrack(TrackPointer track);
 
@@ -208,14 +240,14 @@ class PlayerManager : public QObject, public PlayerManagerInterface {
     void onTrackAnalysisFinished();
 
   signals:
-    void loadLocationToPlayer(const QString& location, const QString& group);
+    void loadLocationToPlayer(const QString& location, const QString& group, bool play);
 
     // Emitted when the user tries to enable a microphone talkover control when
     // there is no input configured.
     void noMicrophoneInputConfigured();
 
-    // Emitted when the user tries to enable an auxiliary master control when
-    // there is no input configured.
+    // Emitted when the user tries to enable an auxiliary `main_mix` control
+    // when there is no input configured.
     void noAuxiliaryInputConfigured();
 
     // Emitted when the user tries to enable deck passthrough when there is no
@@ -225,9 +257,6 @@ class PlayerManager : public QObject, public PlayerManagerInterface {
     // Emitted when the user tries to enable vinyl control when there is no
     // input configured.
     void noVinylControlInputConfigured();
-
-    // Emitted when the number of decks changes.
-    void numberOfDecksChanged(int decks);
 
     void trackAnalyzerProgress(TrackId trackId, AnalyzerProgress analyzerProgress);
     void trackAnalyzerIdle();
@@ -251,28 +280,28 @@ class PlayerManager : public QObject, public PlayerManagerInterface {
     void addAuxiliaryInner();
 
     // Used to protect access to PlayerManager state across threads.
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     mutable QRecursiveMutex m_mutex;
-#else
-    mutable QMutex m_mutex;
-#endif
 
     PerformanceTimer m_cloneTimer;
     QString m_lastLoadedPlayer;
 
     UserSettingsPointer m_pConfig;
+    Library* m_pLibrary;
     SoundManager* m_pSoundManager;
     EffectsManager* m_pEffectsManager;
-    EngineMaster* m_pEngine;
+    EngineMixer* m_pEngine;
     SamplerBank* m_pSamplerBank;
-    ControlObject* m_pCONumDecks;
-    ControlObject* m_pCONumSamplers;
-    ControlObject* m_pCONumPreviewDecks;
-    ControlObject* m_pCONumMicrophones;
-    ControlObject* m_pCONumAuxiliaries;
+    std::unique_ptr<ControlObject> m_pCONumDecks;
+    std::unique_ptr<ControlObject> m_pCONumSamplers;
+    std::unique_ptr<ControlObject> m_pCONumPreviewDecks;
+    std::unique_ptr<ControlObject> m_pCONumMicrophones;
+    std::unique_ptr<ControlObject> m_pCONumAuxiliaries;
     parented_ptr<ControlProxy> m_pAutoDjEnabled;
 
     TrackAnalysisScheduler::Pointer m_pTrackAnalysisScheduler;
+
+    TrackId m_secondLastEjectedTrackId;
+    TrackId m_lastEjectedTrackId;
 
     QList<Deck*> m_decks;
     QList<Sampler*> m_samplers;

@@ -1,27 +1,36 @@
 #pragma once
 
-#include <QWidget>
+#include "nonglwaveformwidgetabstract.h"
+#include "waveform/renderers/waveformrenderersignalbase.h"
 
-#include "waveformwidgetabstract.h"
+class QWidget;
 
-class HSVWaveformWidget : public QWidget, public WaveformWidgetAbstract {
+class HSVWaveformWidget : public NonGLWaveformWidgetAbstract {
     Q_OBJECT
   public:
     virtual ~HSVWaveformWidget();
 
-    virtual WaveformWidgetType::Type getType() const { return WaveformWidgetType::HSVWaveform; }
+    virtual WaveformWidgetType::Type getType() const {
+        return WaveformWidgetType::HSV;
+    }
 
-    static inline QString getWaveformWidgetName() { return tr("HSV"); }
     static inline bool useOpenGl() { return false; }
     static inline bool useOpenGles() { return false; }
     static inline bool useOpenGLShaders() { return false; }
-    static inline bool developerOnly() { return false; }
+    static inline bool useTextureForWaveform() {
+        return false;
+    }
+    static inline WaveformWidgetCategory category() {
+        return WaveformWidgetCategory::Software;
+    }
 
   protected:
     virtual void castToQWidget();
     virtual void paintEvent(QPaintEvent* event);
 
   private:
-    HSVWaveformWidget(const QString& group, QWidget* parent);
+    HSVWaveformWidget(const QString& group,
+            QWidget* parent,
+            WaveformRendererSignalBase::Options options);
     friend class WaveformWidgetFactory;
 };

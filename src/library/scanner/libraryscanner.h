@@ -5,7 +5,6 @@
 #include <QList>
 #include <QScopedPointer>
 #include <QSemaphore>
-#include <QString>
 #include <QThread>
 #include <QThreadPool>
 
@@ -17,11 +16,12 @@
 #include "library/dao/trackdao.h"
 #include "library/scanner/scannerglobal.h"
 #include "track/track_decl.h"
-#include "track/trackid.h"
 #include "util/db/dbconnectionpool.h"
 
 class ScannerTask;
 class LibraryScannerDlg;
+class QString;
+struct LibraryScanResultSummary;
 
 class LibraryScanner : public QThread {
     FRIEND_TEST(LibraryScannerTest, ScannerRoundtrip);
@@ -35,7 +35,10 @@ class LibraryScanner : public QThread {
   public slots:
     // Call from any thread to start a scan. Does nothing if a scan is already
     // in progress.
-    void scan();
+    // The autoscan flag is used for the summary report. Receivers of scanSummary()
+    // can use this to decide whether to show the summary dialog, for example hide
+    // it for the automatic scan during startup.
+    void scan(bool autoscan = false);
 
     // Call from any thread to cancel the scan.
     void slotCancel();
@@ -43,6 +46,7 @@ class LibraryScanner : public QThread {
   signals:
     void scanStarted();
     void scanFinished();
+    void scanSummary(const LibraryScanResultSummary& result);
     void progressHashing(const QString&);
     void progressLoading(const QString& path);
     void progressCoverArt(const QString& file);
@@ -68,7 +72,8 @@ class LibraryScanner : public QThread {
     // ScannerTask signal handlers.
     void slotDirectoryHashedAndScanned(const QString& directoryPath,
                                    bool newDirectory, mixxx::cache_key_t hash);
-    void slotDirectoryUnchanged(const QString& directoryPath);
+    void slotDirectoryUnchanged(const QString& directoryPath,
+            const QStringList& presentTrackLocations);
     void slotTrackExists(const QString& trackPath);
     void slotAddNewTrack(const QString& trackPath);
 
@@ -119,6 +124,12 @@ class LibraryScanner : public QThread {
     // this is accessed main and LibraryScanner thread
     volatile ScannerState m_state;
 
+    QSet<QString> m_previouslyMissingTracks;
+    int m_numRelocatedTracks;
+
     QList<mixxx::FileInfo> m_libraryRootDirs;
-    QScopedPointer<LibraryScannerDlg> m_pProgressDlg;
+    std::unique_ptr<LibraryScannerDlg> m_pProgressDlg;
+
+    bool m_canceled;
+    bool m_manualScan;
 };

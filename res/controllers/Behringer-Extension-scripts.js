@@ -4,7 +4,53 @@
 (function(global) {
 
     /** @private */
-    var components = global.components;
+    const components = global.components;
+
+    /** @private */
+    const engine = global.engine;
+
+    /**
+     * Determines the merge strategy for a value when merging a component container definition.
+     *
+     * @param value anything
+     * @returns {boolean} merge strategy for the value: true for 'assign', false for 'deep merge'
+     * @private
+     */
+    const doAssign = value => {
+        return typeof value !== "object"
+            || value === null
+            || value instanceof components.ComponentContainer
+            || value instanceof components.Component;
+    };
+
+    /**
+     * Merges a list of component container definitions into a target object.
+     *
+     * This is not a generic deep merge algorithm for JS objects. It does not handle circular references.
+     * If a definition contains a reference to an object instance of a component or component container
+     * (e.g. `ShiftButton.target`), the instance is taken over by reference, no deep copy is made.
+     *
+     * @param {object} targetObject Target object for the merged definitions
+     * @param {Array} sources Source definitions
+     * @returns {object} The target object
+     * @see `GenericMidiController` on component container definition
+     * @private
+     */
+    const mergeDefinitions = (targetObject, ...sources) => sources.reduce((target, source) => {
+        for (const [key, value] of Object.entries(source || {})) {
+            if (doAssign(value)) {
+                target[key] = value;
+            } else if (value !== undefined) {
+                if (Array.isArray(value) && !Array.isArray(target[key])) {
+                    target[key] = [];
+                } else if (typeof target[key] !== "object" || target[key] === null) {
+                    target[key] = {};
+                }
+                mergeDefinitions(target[key], value);
+            }
+        };
+        return target;
+    }, targetObject);
 
     /**
      * Contains functions to print a message to the log.
@@ -13,7 +59,7 @@
      * @param {string} message Message
      * @private
      */
-    var log = {
+    const log = {
         debug: function(message) {
             if (this.debug) {
                 print("[DEBUG] " + message);
@@ -31,10 +77,10 @@
      * Determine an ID from a component's MIDI address
      *
      * @param {Array<number>} midiAddress MIDI address consisting of two integers
-     * @return {string} ID for the MIDI address; `undefined` on error
+     * @returns {string} ID for the MIDI address; `undefined` on error
      * @private
      */
-    var findComponentId = function(midiAddress) {
+    const findComponentId = function(midiAddress) {
         if (Array.isArray(midiAddress) && midiAddress.length === 2
                 && typeof midiAddress[0] === "number"  && typeof midiAddress[1] === "number") {
             return "[" + midiAddress.map(function(x) {
@@ -48,18 +94,22 @@
      * Create a human-readable string to identify a component.
      *
      * @param {components.Component} component A component
-     * @return {string} A short string that describes the component; `undefined` on error
+     * @returns {string} A short string that describes the component; `undefined` on error
      * @private
      */
-    var stringifyComponent = function(component) {
-        if (component === undefined) {
+    const stringifyComponent = function(component) {
+        if (!component) {
             return;
         }
-        var id = findComponentId(component.midi);
-        if (id !== undefined) {
-            var key = component.inKey || component.outKey;
-            return "(" + id + ": " + component.group + "," + key + ")";
+        const key = component.inKey || component.outKey;
+        let value = `${component.group},${key}`;
+        if (component.midi) {
+            const id = findComponentId(component.midi);
+            if (id !== undefined) {
+                value = id + ": " + value;
+            }
         }
+        return "(" + value + ")";
     };
 
     /**
@@ -68,7 +118,7 @@
      * @param {number} value A number between 0 and 1.
      * @private
      */
-    var convertToMidiValue = function(value) {
+    const convertToMidiValue = function(value) {
         /*
          * Math.round() is important to keep input and output in sync.
          * Example:
@@ -85,12 +135,49 @@
      *
      * @param {object} parent Constructor of parent whose prototype is used as base
      * @param {object} members Own members that are not inherited
-     * @return {object} A new prototype based on parent with the given members
-     * @private
+     * @returns {object} A new prototype based on parent with the given members
+     * @public
      */
-    var deriveFrom = function(parent, members) {
-        return _.merge(Object.create(parent.prototype), members || {});
+    const deriveFrom = function(parent, members) {
+        return Object.assign(Object.create(parent.prototype), members);
     };
+
+    /**
+     * Perform an action, throttled if the owner supports throttling.
+     *
+     * @param {function} action The action to perform
+     * @param {object} owner Object used as `this` for the action
+     * @private
+     * @see `Throttler`
+     */
+    const throttle = function(action, owner) {
+        if (owner.throttler) {
+            owner.throttler.schedule(action, owner);
+        } else {
+            action.call(owner);
+        }
+    };
+
+    /**
+     * A component that uses the parameter instead of the value as output.
+     *
+     * @constructor
+     * @extends {components.Component}
+     * @param {object} options Options object
+     * @public
+     */
+    const ParameterComponent = function(options) {
+        components.Component.call(this, options);
+    };
+    ParameterComponent.prototype = deriveFrom(components.Component, {
+        outValueScale: function(_value) {
+            /*
+             * We ignore the argument and use the parameter (0..1) instead because value scale is
+             * arbitrary and thus cannot be mapped to MIDI values (0..127) properly.
+             */
+            return convertToMidiValue.call(this, this.outGetParameter());
+        },
+    });
 
     /**
      * A button to toggle un-/shift on a target component.
@@ -101,16 +188,17 @@
      * @param {components.Component|components.ComponentContainer} options.target Target component
      * @public
      */
-    var ShiftButton = function(options) {
+    const ShiftButton = function(options) {
         components.Button.call(this, options);
     };
     ShiftButton.prototype = deriveFrom(components.Button, {
-        input: function(_channel, _control, value, _status, _group) {
+        inSetValue: function(value) {
             if (value) {
                 this.target.shift();
             } else {
                 this.target.unshift();
             }
+            components.Button.prototype.inSetValue.call(this, value);
         },
     });
 
@@ -122,7 +210,7 @@
      * @param {object} options Options object
      * @public
      */
-    var Trigger = function(options) {
+    const Trigger = function(options) {
         components.Component.call(this, options);
     };
     Trigger.prototype = deriveFrom(components.Component, {
@@ -138,7 +226,7 @@
      * @param {number} options.offValue Value for `off`; optional, default: opposite of `onValue`
      * @public
      */
-    var CustomButton = function(options) {
+    const CustomButton = function(options) {
         options = options || {};
         if (options.onValue === undefined) { // do not use '||' to allow 0
             options.onValue = 1;
@@ -177,7 +265,7 @@
      * Use `start(action)` to start and `reset()` to reset.
      *
      * @constructor
-     * @param {number} options.timeout Duration between start and action
+     * @param {number} options.timeout Duration between start and action (in ms)
      * @param {boolean} options.oneShot If `true`, the action is run once;
      *                          otherwise, it is run periodically until the timer is reset.
      * @param {function} options.action Function that is executed whenever the timer expires
@@ -185,8 +273,8 @@
      * @public
      * @see https://github.com/mixxxdj/mixxx/wiki/Script-Timers
      */
-    var Timer = function(options) {
-        _.assign(this, options);
+    const Timer = function(options) {
+        Object.assign(this, options);
         this.disable();
     };
     Timer.prototype = {
@@ -194,13 +282,12 @@
         isEnabled: function() { return this.id !== 0; },
         start: function() {
             this.reset();
-            var timer = this;
             this.id = engine.beginTimer(this.timeout, function() {
-                if (timer.oneShot) {
-                    timer.disable();
+                if (this.oneShot) {
+                    this.disable();
                 }
-                timer.action.call(timer.owner);
-            }, this.oneShot);
+                this.action.call(this.owner);
+            }.bind(this), this.oneShot); // .bind(this) is required instead of arrow function for Qt < 6.2.4 due to QTBUG-95677
         },
         reset: function() {
             if (this.isEnabled()) {
@@ -218,6 +305,53 @@
     };
 
     /**
+     * An object that enforces a constant delay between the execution of consecutive actions.
+     *
+     * Use `schedule(action, owner)` to perform an action on the owner as soon as the delay has
+     * elapsed after the preceding action has finished.
+     *
+     * @constructor
+     * @param {number} options.delay Minimal delay between two consecutive actions (in ms)
+     * @public
+     */
+    const Throttler = function(options) {
+        options = options || {};
+        options.delay = options.delay || 0;
+        Object.assign(this, options);
+        this.locked = false;
+        this.jobs = [];
+        this.unlockTimer = new Timer(
+            {timeout: this.delay, oneShot: true, action: this.unlock, owner: this});
+    };
+    Throttler.prototype = {
+        schedule: function(action, owner) {
+            this.jobs.push({action: action, owner: owner});
+            this.notify();
+        },
+
+        notify: function() {
+            if (this.jobs.length > 0 && this.acquireLock()) {
+                const job = this.jobs.shift();
+                job.action.call(job.owner);
+                this.unlockTimer.start();
+            }
+        },
+
+        acquireLock: function() {
+            const unlocked = !this.locked;
+            if (unlocked) {
+                this.locked = true;
+            }
+            return unlocked;
+        },
+
+        unlock: function() {
+            this.locked = false;
+            this.notify();
+        }
+    };
+
+    /**
      * A button that supports different actions on short and long press.
      *
      * @constructor
@@ -225,9 +359,9 @@
      * @param {object} options Options object
      * @public
      */
-    var LongPressButton = function(options) {
+    const LongPressButton = function(options) {
         components.Button.call(this, options);
-        var action = function() {
+        const action = function() {
             this.isLongPressed = true;
             this.onLongPress();
         };
@@ -265,9 +399,9 @@
      * @param {number} options.blinkDuration Blink duration in ms; optional, default: 500
      * @public
      */
-    var BlinkingButton = function(options) {
+    const BlinkingButton = function(options) {
         options = options || {};
-        var blinkAction = function() {
+        const blinkAction = function() {
             this.send(components.Button.prototype.outValueScale.call(
                 this, this.flashing = !this.flashing));
         };
@@ -289,27 +423,42 @@
      * Turning the encoder to the right means "forwards" and returns 1;
      * turning it to the left means "backwards" and returns -1.
      *
+     * This component supports an optional relative mode as an alternative to
+     * dealing with soft takeover. To use it, set the `relative` property to
+     * `true` in the options object for the constructor. In this mode, moving
+     * the Pot will adjust the Mixxx Control relative to its current value.
+     * Holding shift and moving the encoder will not affect the Mixxx Control.
+     * This allows the user to continue adjusting the Mixxx Control after
+     * the encoder has reached the end of its physical range.
+     *
      * @constructor
      * @extends {components.Encoder}
      * @param {object} options Options object
      * @public
      */
-    var DirectionEncoder = function(options) {
+    const DirectionEncoder = function(options) {
         components.Encoder.call(this, options);
         this.previousValue = this.inGetValue(); // available only after call of Encoder constructor
     };
     DirectionEncoder.prototype = deriveFrom(components.Encoder, {
         min: 0,
         inValueScale: function(value) {
-            var direction = 0;
-            if (value > this.previousValue || value === this.max) {
-                direction = 1;
-            } else if (value < this.previousValue || value === this.min) {
-                direction = -1;
+            let direction = 0;
+            if (!(this.relative && this.isShifted)) {
+                if (value > this.previousValue || value === this.max) {
+                    direction = 1;
+                } else if (value < this.previousValue || value === this.min) {
+                    direction = -1;
+                }
+                this.previousValue = value;
             }
-            this.previousValue = value;
-
             return direction;
+        },
+        shift: function() {
+            this.isShifted = true;
+        },
+        unshift: function() {
+            this.isShifted = false;
         },
     });
 
@@ -322,16 +471,32 @@
      * @param {number} options.bound A positive integer defining the range bounds
      * @public
      */
-    var RangeAwareEncoder = function(options) {
+    const RangeAwareEncoder = function(options) {
         components.Encoder.call(this, options);
     };
     RangeAwareEncoder.prototype = deriveFrom(components.Encoder, {
         outValueScale: function(value) {
             /* -bound..+bound => 0..1 */
-            var normalizedValue = (value + this.bound) / (2 * this.bound);
+            const normalizedValue = (value + this.bound) / (2 * this.bound);
             /* 0..1 => 0..127 */
             return convertToMidiValue.call(this, normalizedValue);
         },
+    });
+
+    /**
+     * A pot for a value range of [-bound..0..+bound].
+     *
+     * @constructor
+     * @extends {components.Pot}
+     * @param {object} options Options object
+     * @param {number} options.bound A positive integer defining the range bounds
+     * @public
+     */
+    const RangeAwarePot = function(options) {
+        components.Pot.call(this, options);
+    };
+    RangeAwarePot.prototype = deriveFrom(components.Pot, {
+        outValueScale: RangeAwareEncoder.prototype.outValueScale
     });
 
     /**
@@ -347,7 +512,7 @@
      * @param {number} options.maxValue A positive integer defining the maximum enumeration value
      * @public
      */
-    var EnumToggleButton = function(options) {
+    const EnumToggleButton = function(options) {
         options = options || {};
         if (options.maxValue === undefined && options.values === undefined) {
             log.error("An EnumToggleButton requires either `values` or a `maxValue`.");
@@ -361,9 +526,9 @@
     EnumToggleButton.prototype = deriveFrom(components.Button, {
         input: function(channel, control, value, status, _group) {
             if (this.isPress(channel, control, value, status)) {
-                var newValue;
+                let newValue;
                 if (this.values) {
-                    var index = this.values.indexOf(this.inGetValue());
+                    const index = this.values.indexOf(this.inGetValue());
                     newValue = this.values[(index + 1) % this.values.length];
                 } else {
                     newValue = (this.inGetValue() + 1) % (this.maxValue + 1);
@@ -380,27 +545,41 @@
      * @extends {components.Encoder}
      * @param {object} options Options object
      * @param {Array} options.values An array containing the enumeration values
+     * @param {boolean} options.softTakeover (optional) Enable soft-takeover; default: `true`
      * @public
+     * @see https://github.com/mixxxdj/mixxx/wiki/Midi-Scripting#soft-takeover
      */
-    var EnumEncoder = function(options) {
+    const EnumEncoder = function(options) {
         options = options || {};
         if (options.values === undefined) {
             log.error("EnumEncoder constructor was called without specifying enum values.");
             options.values = [];
         }
+        if (options.softTakeover === undefined) { // do not use '||' to allow false
+            options.softTakeover = true;
+        }
         options.maxIndex = options.values.length - 1;
         components.Encoder.call(this, options);
     };
     EnumEncoder.prototype = deriveFrom(components.Encoder, {
+        input: function(_channel, _control, value, _status, _group) {
+            const scaledValue = this.inValueScale(value);
+            if (!this.softTakeover
+                || this.previousValue === undefined
+                || this.previousValue === this.inGetValue()) {
+                this.inSetParameter(scaledValue);
+            }
+            this.previousValue = scaledValue;
+        },
         inValueScale: function(value) {
-            var normalizedValue = value / this.max;
-            var index = Math.round(normalizedValue * this.maxIndex);
+            const normalizedValue = value / this.max;
+            const index = Math.round(normalizedValue * this.maxIndex);
             return this.values[index];
         },
         outValueScale: function(value) {
-            var index = this.values.indexOf(value);
+            const index = this.values.indexOf(value);
             if (index !== -1) {
-                var normalizedValue = index / this.maxIndex;
+                const normalizedValue = index / this.maxIndex;
                 return convertToMidiValue.call(this, normalizedValue);
             } else {
                 log.warn("'" + value + "' is not in supported values " + "[" + this.values + "]");
@@ -416,7 +595,7 @@
      * @param {object} options Options object
      * @public
      */
-    var LoopEncoder = function(options) {
+    const LoopEncoder = function(options) {
         options = options || {};
         if (options.values === undefined) {
             /* taken from src/engine/controls/loopingcontrol.cpp */
@@ -435,13 +614,13 @@
      * `sizeControl` being preferred.
      *
      * @constructor
-     * @extends {components.Encoder}
+     * @extends {DirectionEncoder}
      * @param {object} options Options object
      * @param {number} options.size (optional) Size given in number of beats; default: 0.5
      * @param {string} options.sizeControl (optional) Name of a control that contains `size`
      * @public
      */
-    var LoopMoveEncoder = function(options) {
+    const LoopMoveEncoder = function(options) {
         options = options || {};
         options.inKey = options.inKey || "loop_move";
         options.size = options.size || 0.5;
@@ -449,9 +628,9 @@
     };
     LoopMoveEncoder.prototype = deriveFrom(DirectionEncoder, {
         inValueScale: function(value) {
-            var direction = DirectionEncoder.prototype.inValueScale.call(this, value);
-            var beats = this.sizeControl
-                ? global.engine.getValue(this.group, this.sizeControl)
+            const direction = DirectionEncoder.prototype.inValueScale.call(this, value);
+            const beats = this.sizeControl
+                ? engine.getValue(this.group, this.sizeControl)
                 : this.size;
             return direction * beats;
         },
@@ -465,21 +644,21 @@
      * @param {object} options Options object
      * @public
      */
-    var BackLoopButton = function(options) {
+    const BackLoopButton = function(options) {
         options = options || {};
-        options.outKey = options.outKey || "loop_enabled";
+        options.key = options.key || "loop_enabled";
         components.Button.call(this, options);
     };
     BackLoopButton.prototype = deriveFrom(components.Button, {
-        input: function(_channel, _control, value, _status, group) {
-            var engine = global.engine;
-            var script = global.script;
+        inSetValue: function(value) {
+            const script = global.script;
+            const group = this.group;
             if (value) {
-                var loopSize = engine.getValue(group, "beatloop_size");
-                var beatjumpSize = engine.getValue(group, "beatjump_size");
+                const loopSize = engine.getValue(group, "beatloop_size");
+                const beatjumpSize = engine.getValue(group, "beatjump_size");
                 engine.setValue(group, "beatjump_size", loopSize);
-                script.triggerControl(group, "beatloop_activate");
                 script.triggerControl(group, "beatjump_backward");
+                script.triggerControl(group, "beatloop_activate");
                 engine.setValue(group, "beatjump_size", beatjumpSize);
             } else {
                 script.triggerControl(group, "reloop_toggle");
@@ -496,7 +675,7 @@
      *                              (`0`: additive, `1`: constant)
      * @public
      */
-    var CrossfaderCurvePot = function(options) {
+    const CrossfaderCurvePot = function(options) {
         options = options || {};
         options.group = options.group || "[Mixer Profile]";
         if (options.mode) {
@@ -538,23 +717,16 @@
      *                                              controller
      * @public
      */
-    var Publisher = function(options) {
+    const Publisher = function(options) {
         if (options.source === undefined) {
             log.error("Missing source component");
             return;
         }
         this.source = options.source;
         this.sync();
-        components.Component.call(this, options);
+        ParameterComponent.call(this, options);
     };
-    Publisher.prototype = deriveFrom(components.Component, {
-        outValueScale: function(_value) {
-            /*
-             * We ignore the argument and use the parameter (0..1) instead because value scale is
-             * arbitrary and thus cannot be mapped to MIDI values (0..127) properly.
-             */
-            return convertToMidiValue.call(this, this.outGetParameter());
-        },
+    Publisher.prototype = deriveFrom(ParameterComponent, {
         sync: function() {
             this.midi = this.source.midi;
             this.group = this.source.group;
@@ -572,11 +744,43 @@
         },
     });
 
+    const EffectUnit = function(rack, deckGroup) {
+        components.ComponentContainer.call(this);
+        const effectGroup = `[${rack}_${deckGroup}_Effect1]`;
+        const channelGroup = `[${rack}_${deckGroup}]`;
+
+        const ParameterKnob = function(parameterNumber) {
+            components.Pot.call(this, {group: effectGroup, key: "parameter" + parameterNumber});
+        };
+        ParameterKnob.prototype = deriveFrom(components.Pot);
+        const ParameterButton = function(parameterNumber) {
+            components.Button.call(this, {group: effectGroup, key: "button_parameter" + parameterNumber});
+        };
+        ParameterButton.prototype = deriveFrom(
+            components.Button, {type: components.Button.prototype.types.powerWindow});
+
+        this.enabled = new components.Button(
+            {group: effectGroup, key: "enabled", type: components.Button.prototype.types.powerWindow});
+        this.meta = new components.Pot({group: effectGroup, key: "meta"});
+        this.super1 = new components.Pot({group: channelGroup, key: "super1"});
+        this.mix = new components.Pot({group: channelGroup, key: "mix"});
+
+        this.parameterKnobs = new components.ComponentContainer();
+        const parameterKnobCount = engine.getValue(effectGroup, "num_parameters");
+        [...Array(parameterKnobCount)].map((x, i) => i+1).forEach(knobIndex =>
+            this.parameterKnobs[knobIndex] = new ParameterKnob(knobIndex));
+
+        this.parameterButtons = new components.ComponentContainer();
+        const parameterButtonCount = engine.getValue(effectGroup, "num_button_parameters");
+        [...Array(parameterButtonCount)].map((x, i) => i+1).forEach(buttonIndex =>
+            this.parameterButtons[buttonIndex] = new ParameterButton(buttonIndex));
+    };
+    EffectUnit.prototype = deriveFrom(components.ComponentContainer);
+
     /**
      * @typedef {components.ComponentContainer} EqualizerUnit
      *
      * @property {components.Button} enabled En-/disable equalizer unit
-     * @property {components.Pot} super1 QuickEffect super knob
      * @property {components.Pot} parameterKnobs.1 Low knob
      * @property {components.Pot} parameterKnobs.2 Mid knob
      * @property {components.Pot} parameterKnobs.3 High knob
@@ -594,34 +798,39 @@
      * @yields {EqualizerUnit}
      * @public
      */
-    var EqualizerUnit = function(deckGroup) {
-        components.ComponentContainer.call(this);
-        var effectGroup = "[EqualizerRack1_" + deckGroup + "_Effect1]";
-
-        var ParameterKnob = function(parameterNumber) {
-            components.Pot.call(this, {group: effectGroup, key: "parameter" + parameterNumber});
-        };
-        ParameterKnob.prototype = deriveFrom(components.Pot);
-        var ParameterButton = function(parameterNumber) {
-            components.Button.call(this, {
-                group: effectGroup, key: "button_parameter" + parameterNumber
-            });
-        };
-        ParameterButton.prototype = deriveFrom(
-            components.Button, {type: components.Button.prototype.types.powerWindow});
-
-        this.enabled = new components.Button(
-            {group: "[QuickEffectRack1_" + deckGroup + "_Effect1]", key: "enabled"});
-        this.super1 = new components.Pot(
-            {group: "[QuickEffectRack1_" + deckGroup + "]", key: "super1"});
-        this.parameterKnobs = new components.ComponentContainer();
-        this.parameterButtons = new components.ComponentContainer();
-        for (var i = 1; i <= 3; i++) {
-            this.parameterKnobs[i] = new ParameterKnob(i);
-            this.parameterButtons[i] = new ParameterButton(i);
-        }
+    const EqualizerUnit = function(deckGroup) {
+        EffectUnit.call(this, "EqualizerRack1", deckGroup);
     };
-    EqualizerUnit.prototype = deriveFrom(components.ComponentContainer);
+    EqualizerUnit.prototype = deriveFrom(EffectUnit);
+
+    /**
+     * @typedef {components.ComponentContainer} QuickEffectUnit
+     *
+     * @property {components.Button} enabled En-/disable quick effect unit
+     * @property {components.Pot} meta Meta knob
+     * @property {components.Pot} super1 Super knob
+     * @property {components.Pot} parameterKnobs.1 Parameter 1
+     * @property {components.Pot} parameterKnobs.2 Parameter 2
+     * @property {components.Pot} parameterKnobs.3 Parameter 3
+     * @property {components.Pot} parameterKnobs.4 Parameter 4
+     * @property {components.Pot} parameterKnobs.5 Parameter 5
+     * @property {components.Button} parameterButtons.1 Parameter Button 1
+     * @property {components.Button} parameterButtons.2 Parameter Button 2
+     */
+
+    /**
+     * A component container for quick effect controls.
+     *
+     * @constructor
+     * @extends {components.ComponentContainer}
+     * @param {string} deckGroup Group of the deck this unit belongs to (e.g. `[Channel1]`)
+     * @yields {QuickEffectUnit}
+     * @public
+     */
+    const QuickEffectUnit = function(deckGroup) {
+        EffectUnit.call(this, "QuickEffectRack1", deckGroup);
+    };
+    QuickEffectUnit.prototype = deriveFrom(EffectUnit);
 
     /**
      * Manage Components in named ComponentContainers.
@@ -630,7 +839,7 @@
      * @param {Array<string>} initialContainers Initial container names
      * @public
      */
-    var ComponentRegistry = function(initialContainers) {
+    const ComponentRegistry = function(initialContainers) {
         this.containers = new components.ComponentContainer();
         if (Array.isArray(initialContainers)) {
             initialContainers.forEach(function(name) { this.createContainer(name); }, this);
@@ -642,7 +851,7 @@
          * Create a new ComponentContainer within this registry.
          *
          * @param {string} name Name of the ComponentContainer
-         * @return {components.ComponentContainer} The ComponentContainer; `undefined` on error
+         * @returns {components.ComponentContainer} The ComponentContainer; `undefined` on error
          * @public
          */
         createContainer: function(name) {
@@ -659,7 +868,7 @@
          * Retrieve an existing ComponentContainer.
          *
          * @param {string} name Name of an existing ComponentContainer
-         * @return {components.ComponentContainer} The ComponentContainer; `undefined` on error
+         * @returns {components.ComponentContainer} The ComponentContainer; `undefined` on error
          * @public
          */
         getContainer: function(name) {
@@ -716,7 +925,7 @@
          *
          * @param {components.Component} component A component
          * @param {string} containerName Name of a ComponentContainer
-         * @return {string} ID of the stored component; `undefined` on error
+         * @returns {string} ID of the stored component; `undefined` on error
          * @public
          */
         register: function(component, containerName) {
@@ -724,14 +933,19 @@
                 log.error("Missing component");
                 return;
             }
-            var id = findComponentId(component.midi);
+            if (!component.midi) {
+                log.debug(containerName + ": ignore "
+                    + stringifyComponent(component) + " without MIDI address");
+                return;
+            }
+            const id = findComponentId(component.midi);
             if (!Object.prototype.hasOwnProperty.call(this.containers, containerName)) {
                 this.createContainer(containerName);
             }
-            var container = this.getContainer(containerName);
-            var store = true;
+            const container = this.getContainer(containerName);
+            let store = true;
             if (Object.prototype.hasOwnProperty.call(container, id)) {
-                var old = container[id];
+                const old = container[id];
                 if (old !== component) {
                     this.unregister(old, containerName);
                 } else {
@@ -753,13 +967,13 @@
          *
          * @param {components.Component} component A component
          * @param {string} containerName Name of an existing ComponentContainer
-         * @return {string} ID of the removed component; `undefined` on error
+         * @returns {string} ID of the removed component; `undefined` on error
          * @public
          */
         unregister: function(component, containerName) {
             log.debug(containerName + ": unregister " + stringifyComponent(component));
-            var container = this.getContainer(containerName);
-            var id = findComponentId(component.midi);
+            const container = this.getContainer(containerName);
+            const id = findComponentId(component.midi);
             delete container[id];
             return id;
         },
@@ -788,11 +1002,12 @@
      * @param {boolean} options.debug Optional flag to emit debug messages to the log
      * @public
      */
-    var LayerManager = function(options) {
+    const LayerManager = function(options) {
         this.componentRegistry = new ComponentRegistry([
             LayerManager.prototype.defaultContainerName,
             LayerManager.prototype.shiftContainerName]);
         this.activeLayer = new components.ComponentContainer();
+        this.inputConnections = {};
         components.Component.call(this, options);
     };
     LayerManager.prototype = deriveFrom(components.Component, {
@@ -804,11 +1019,11 @@
         /**
          * Retrieve the Default layer.
          *
-         * @return {object} The Default layer
+         * @returns {object} The Default layer
          * @private
          */
         defaultLayer: function() {
-            var defaultContainer = this.componentRegistry.getContainer(this.defaultContainerName);
+            const defaultContainer = this.componentRegistry.getContainer(this.defaultContainerName);
             return Object.keys(this.shiftLayer()).reduce(
                 function(shiftCounterparts, name) {
                     shiftCounterparts[name] = defaultContainer[name];
@@ -819,7 +1034,7 @@
         /**
          * Retrieve the Shift layer.
          *
-         * @return {object} The Shift layer
+         * @returns {object} The Shift layer
          * @private
          */
         shiftLayer: function() {
@@ -831,20 +1046,20 @@
          *
          * @param {number} status First byte of the component's MIDI address
          * @param {number} control Second byte of the component's MIDI address
-         * @return {components.Component} Component on the active layer matching the MIDI address;
+         * @returns {components.Component} Component on the active layer matching the MIDI address;
          *                                undefined on error. When the active layer does not contain
          *                                a matching component, the Default layer is used as
          *                                fallback.
          * @private
          */
         findComponent: function(status, control) {
-            var id = findComponentId([status, control]);
+            const id = findComponentId([status, control]);
             if (id === undefined) {
                 return;
             }
-            var component = this.activeLayer[id];
+            let component = this.activeLayer[id];
             if (component === undefined) {
-                var defaultComponents
+                const defaultComponents
                     = this.componentRegistry.getContainer(this.defaultContainerName);
                 component = defaultComponents[id];
             }
@@ -862,11 +1077,11 @@
          * @param {LayerManager~registryOperation} The operation to run
          * @param {components.Component} component A component
          * @param {boolean} shift Iff true, use Shift Layer, otherwise use Default Layer
-         * @return Result of the operation
+         * @returns Result of the operation
          * @private
          */
         onRegistry: function(operation, component, shift) {
-            var layerName = shift === true ? this.shiftContainerName : this.defaultContainerName;
+            const layerName = shift === true ? this.shiftContainerName : this.defaultContainerName;
             return operation.call(this.componentRegistry, component, layerName);
         }
         /**
@@ -879,7 +1094,7 @@
         ,
 
         /**
-         * Add a component to a layer.
+         * Add a component to a layer, and provide an input connection for its MIDI address.
          *
          * @param {components.Component} component A component
          * @param {boolean} shift Target layer: Shift iff true, otherwise Default
@@ -887,18 +1102,30 @@
          */
         register: function(component, shift) {
             this.onRegistry(this.componentRegistry.register, component, shift);
+            if (component.midi) {
+                const id = findComponentId(component.midi);
+                if (this.inputConnections[id] === undefined) {
+                    this.inputConnections[id] = midi.makeInputHandler(
+                        component.midi[0], component.midi[1], this.input.bind(this));
+                }
+            }
         },
 
         /**
-         * Remove a component from a layer.
+         * Remove a component from a layer,
+         * and disconnect the MIDI input if not used by another component.
          *
          * @param {components.Component} component A component
          * @param {boolean} shift Source layer: Shift iff true, otherwise Default
          * @public
          */
         unregister: function(component, shift) {
-            var id = this.onRegistry(this.componentRegistry.unregister, component, shift);
+            const id = this.onRegistry(this.componentRegistry.unregister, component, shift);
             delete this.activeLayer[id];
+            if (!this.findComponent(id)) {
+                this.inputConnections[id].disconnect();
+                delete this.inputConnections[id];
+            }
         },
 
         /**
@@ -961,7 +1188,7 @@
          * @public
          */
         input: function(channel, control, value, status /* ignored: ,group */) {
-            var component = this.findComponent(status, control);
+            const component = this.findComponent(status, control);
             if (component === undefined) {
                 return;
             }
@@ -985,6 +1212,11 @@
      *     +- init: (optional) A function that is called when Mixxx is started
      *     +- shutdown: (optional) A function that is called when Mixxx is shutting down
      *     |
+     *     +- throttleDelay (optional): A positive number (in ms) that is used to slow down the
+     *     |                            initialization of the controller; this option is useful if
+     *     |                            the hardware is limited to process a certain number of MIDI
+     *     |                            messages per time.
+     *     |
      *     +- decks: An array of deck definitions (may be empty or omitted)
      *     |  +- deck:
      *     |     +- deckNumbers: As defined by {components.Deck}
@@ -997,31 +1229,52 @@
      *     |     |     +- options: Additional options for the component (object, required)
      *     |     |                 Example: {midi: [0xB0, 0x43], key: "reverse"}
      *     |     +- equalizerUnit: Equalizer unit definition (optional)
-     *     |        +- components: An object of component definitions for the unit.
-     *     |        |              Each definition is a key-value pair for a component of
-     *     |        |              `EqualizerUnit` where `key` is the name of
-     *     |        |              the component and `value` is the MIDI address.
-     *     |        |              Example: `super1: [0xB0, 0x29]`
-     *     |        +- feedback: Enable controller feedback (boolean, optional)
-     *     |        |            When set to `true`, values of the components in this unit are sent
-     *     |        |            to the hardware controller on changes. The address of the MIDI
-     *     |        |            message is taken from the `midi` property of the affected
-     *     |        |            component.
-     *     |        +- output: Additional output definitions (optional).
-     *     |                   The structure of this object is the same as the structure of
-     *     |                   `components`. Every value change of a component contained in `output`
-     *     |                   causes a MIDI message to be sent to the hardware controller, using
-     *     |                   the configured address instead of the component's `midi` property.
-     *     |                   This option is independent of the `feedback` option.
+     *     |     |  +- midi: An object of component definitions for the unit.
+     *     |     |  |        Each definition is a key-value pair for a component of `EqualizerUnit`
+     *     |     |  |        where `key` is the name of the component and `value` is the MIDI
+     *     |     |  |        address. Examples:
+     *     |     |  |          `super1: [0xB0, 0x29]`
+     *     |     |  |          `parameterKnobs: {1: [0xB0, 0x06], 2: [0xB0, 0x05], 3: [0xB0, 0x04]}`
+     *     |     |  +- feedback: Enable controller feedback (boolean, optional)
+     *     |     |  |            When set to `true`, values of the components in this unit are sent
+     *     |     |  |            to the hardware controller on changes. The address of the MIDI
+     *     |     |  |            message is taken from the `midi` property of the affected
+     *     |     |  |            component.
+     *     |     |  +- feedbackOnRelease: Enable controller feedback on button release (boolean, optional)
+     *     |     |  |            When set to `true`, values of the buttons in this unit are sent
+     *     |     |  |            to the hardware controller on release, no matter if changed or not.
+     *     |     |  |            The address of the MIDI message is taken from the `midi` property of the
+     *     |     |  |            affected component.
+     *     |     |  +- output: Additional output definitions (optional).
+     *     |     |             The structure of this object is the same as the structure of
+     *     |     |             `midi`. Every value change of a component contained in `output`
+     *     |     |             causes a MIDI message to be sent to the hardware controller, using
+     *     |     |             the configured address instead of the component's `midi` property.
+     *     |     |             This option is independent of the `feedback` option.
+     *     |     +- quickEffectUnit: Quick effect unit definition (optional)
+     *     |        +- midi: As described for equalizer unit using `components.QuickEffectUnit` instead of
+     *     |        |        `EqualizerUnit`. Examples:
+     *     |        |          `enabled: [0x90, 0x02]`
+     *     |        |          `super1: [0xB0, 0x06]`
+     *     |        +- feedback: As described for equalizer unit
+     *     |        +- feedbackOnRelease: As described for equalizer unit
+     *     |        +- output: As described for equalizer unit
      *     |
      *     +- effectUnits: An array of effect unit definitions (may be empty or omitted)
      *     |  +- effectUnit
      *     |     +- unitNumbers: As defined by `components.EffectUnit`.
-     *     |     +- components: As described for equalizer unit using `components.EffectUnit`
-     *     |     |              instead of `EqualizerUnit`.
-     *     |     |              Example: `effectFocusButton: [0xB0, 0x15]`
+     *     |     +- midi: As described for equalizer unit using `components.EffectUnit` instead of
+     *     |     |        `EqualizerUnit`. Examples:
+     *     |     |          `effectFocusButton: [0xB0, 0x15]`
+     *     |     |          `knobs: {1: [0xB0, 0x26], 2: [0xB0, 0x25], 3: [0xB0, 0x24]}`
      *     |     +- feedback: As described for equalizer unit
+     *     |     +- feedbackOnRelease: As described for equalizer unit
      *     |     +- output: As described for equalizer unit
+     *     |     +- sendShiftedFor: Type of components that send shifted MIDI messages (optional)
+     *     |                        When set, all components of this type within this effect unit
+     *     |                        are configured to send shifted MIDI messages
+     *     |                        (`sendShifted: true`).
+     *     |                        Example: `sendShiftedFor: c.Button`
      *     |
      *     +- containers: An array of component container definitions (may be empty or omitted)
      *        +- componentContainer
@@ -1040,7 +1293,7 @@
      * @param {function} components.configurationProvider Mapping configuration provider
      * @public
      */
-    var GenericMidiController = function(options) {
+    const GenericMidiController = function(options) {
         if (!options || typeof options.configurationProvider !== "function") {
             log.error("The required function 'configurationProvider' is missing.");
             return;
@@ -1049,14 +1302,6 @@
         components.ComponentContainer.call(this, options);
     };
     GenericMidiController.prototype = deriveFrom(components.ComponentContainer, {
-
-        /**
-         * Contains all decks and effect units so that a (un)shift operation
-         * is delegated to the decks, effect units and their children.
-         *
-         * @private
-         */
-        componentContainers: [],
 
         /**
          * Initialize the controller mapping.
@@ -1070,9 +1315,22 @@
             this.controllerId = controllerId;
             this.debug = debug;
 
+            const delay = this.config.throttleDelay;
+            if (delay > 0) {
+                log.debug("Component registration is throttled using a delay of " + delay + "ms");
+                this.throttler = new Throttler({delay: delay});
+            }
+
             if (typeof this.config.init === "function") {
                 this.config.init(controllerId, debug);
             }
+
+            /*
+             * Contains all decks and effect units so that a (un)shift operation
+             * is delegated to the decks, effect units and their children.
+             */
+            this.componentContainers = [];
+
             this.layerManager = this.createLayerManager(
                 this.componentContainers,
                 this.config.decks || [],
@@ -1120,16 +1378,16 @@
          * @param {object} deckDefinitions Definition of decks
          * @param {object} effectUnitDefinitions Definition of effect units
          * @param {object} containerDefinitions Definition of additional component containers
-         * @return {object} Layer manager
+         * @returns {object} Layer manager
          * @see `LayerManager`
          * @private
          */
         createLayerManager: function(target,
             deckDefinitions, effectUnitDefinitions, containerDefinitions) {
 
-            var layerManager = new LayerManager({debug: this.debug});
-            var controller = this;
-            var registerComponents = function(definition, implementation) {
+            const layerManager = new LayerManager({debug: this.debug});
+            const controller = this;
+            const registerComponents = function(definition, implementation) {
                 controller.registerComponents(layerManager, definition, implementation);
             };
 
@@ -1141,6 +1399,10 @@
                     if (deckDefinition.equalizerUnit) {
                         registerComponents(
                             deckDefinition.equalizerUnit.midi, deckImplementation.equalizerUnit);
+                    }
+                    if (deckDefinition.quickEffectUnit) {
+                        registerComponents(
+                            deckDefinition.quickEffectUnit.midi, deckImplementation.quickEffectUnit);
                     }
                 }
             },
@@ -1160,9 +1422,11 @@
             }].forEach(function(context) {
                 if (Array.isArray(context.definitions)) {
                     context.definitions.forEach(function(definition) {
-                        var implementation = context.factory.call(this, definition, target);
-                        target.push(implementation);
-                        context.register(definition, implementation);
+                        throttle(function() {
+                            const implementation = context.factory.call(this, definition, target);
+                            target.push(implementation);
+                            context.register(definition, implementation);
+                        }, this);
                     }, this);
                 } else {
                     log.error(this.controllerId + ": Skipping a part of the configuration because "
@@ -1183,21 +1447,22 @@
          * @private
          */
         createDeck: function(deckDefinition, componentStorage) {
-            var deck = new components.Deck(deckDefinition.deckNumbers);
+            const deck = new components.Deck(deckDefinition.deckNumbers);
             deckDefinition.components.forEach(function(componentDefinition, index) {
-                if (componentDefinition && componentDefinition.type) {
-                    var options = _.merge({group: deck.currentDeck}, componentDefinition.options);
-                    deck[index] = new componentDefinition.type(options);
-                } else {
-                    log.error("Skipping component without type on Deck of " + deck.currentDeck
-                        + ": " + stringifyObject(componentDefinition));
-                    deck[index] = null;
-                }
+                const options = Object.assign({group: deck.currentDeck}, componentDefinition.options);
+                const definition = Object.assign(componentDefinition, {options: options});
+                deck[index] = this.createComponent(definition);
             }, this);
             if (deckDefinition.equalizerUnit) {
                 deck.equalizerUnit = this.setupMidi(
                     deckDefinition.equalizerUnit,
                     new EqualizerUnit(deck.currentDeck),
+                    componentStorage);
+            }
+            if (deckDefinition.quickEffectUnit) {
+                deck.quickEffectUnit = this.setupMidi(
+                    deckDefinition.quickEffectUnit,
+                    new QuickEffectUnit(deck.currentDeck),
                     componentStorage);
             }
             return deck;
@@ -1213,7 +1478,7 @@
          * @private
          */
         processMidiAddresses: function(definition, implementation, action) {
-            if (Array.isArray(definition)) {
+            if (Array.isArray(definition) || !definition) {
                 action.call(this, definition, implementation);
             } else if (typeof definition === "object") {
                 Object.keys(definition).forEach(function(name) {
@@ -1231,7 +1496,7 @@
          * @private
          */
         createPublisher: function(source, publisherStorage) {
-            var publisher = new Publisher({source: source});
+            const publisher = new Publisher({source: source});
             publisherStorage.push(publisher);
             return publisher;
         },
@@ -1246,7 +1511,7 @@
          * @param {Array} publisherStorage Storage for publisher components
          * @param {Array<string>} rebindTriggers Names of functions that trigger rebinding a
          *                                       publisher to its source component
-         * @return {components.ComponentContainer} The given component container argument
+         * @returns {components.ComponentContainer} The given component container argument
          * @private
          */
         setupMidi: function(definition, implementation, publisherStorage, rebindTriggers) {
@@ -1259,14 +1524,14 @@
 
             /* Add publishers for pots */
             if (definition.feedback) {
-                var triggers = rebindTriggers || [];
-                var createPublisher = this.createPublisher; // `this` is bound to implementation
-                implementation.forEachComponent(function(effectComponent) {
-                    if (effectComponent instanceof components.Pot) {
-                        var publisher = createPublisher(effectComponent, publisherStorage);
-                        var prototype = Object.getPrototypeOf(effectComponent);
+                const triggers = rebindTriggers || [];
+                const createPublisher = this.createPublisher; // `this` is bound to implementation
+                implementation.forEachComponent(function(source) {
+                    if (source instanceof components.Pot) {
+                        const publisher = createPublisher(source, publisherStorage);
+                        const prototype = Object.getPrototypeOf(source);
                         triggers.forEach(function(functionName) {
-                            var delegate = prototype[functionName];
+                            const delegate = prototype[functionName];
                             if (typeof delegate === "function") {
                                 prototype[functionName] = function() {
                                     delegate.apply(this, arguments);
@@ -1287,6 +1552,16 @@
                             publisherStorage);
                     });
             }
+
+            /* Enable feedback on button release for configured components */
+            if (definition.feedbackOnRelease) {
+                implementation.forEachComponent(function(component) {
+                    if (component instanceof components.Button) {
+                        component.triggerOnRelease = true;
+                    }
+                });
+            }
+
             return implementation;
         },
 
@@ -1302,11 +1577,24 @@
          * @private
          */
         createEffectUnit: function(effectUnitDefinition, componentStorage) {
-            var effectUnit = this.setupMidi(
+            const effectUnit = this.setupMidi(
                 effectUnitDefinition,
                 new components.EffectUnit(effectUnitDefinition.unitNumbers, true),
                 componentStorage,
                 ["onFocusChange", "shift", "unshift"]);
+            const shiftType = effectUnitDefinition.sendShiftedFor;
+            /*
+             * `shiftType` is expected to be a JS component (e.g. `c.Button` or `c.Component`)
+             * which in terms of JS means that it is of type `function`. If something else is given
+             * (e.g. a string), `instanceof` will cause a runtime error, so check to avoid this.
+             */
+            if (typeof shiftType === "function") {
+                effectUnit.forEachComponent(function(component) {
+                    if (component instanceof shiftType) {
+                        component.sendShifted = true;
+                    }
+                });
+            }
             effectUnit.init();
             return effectUnit;
         },
@@ -1319,12 +1607,11 @@
          * @private
          */
         createComponentContainer: function(containerDefinition) {
-            var containerType = containerDefinition.type || components.ComponentContainer;
-            var container = new containerType(containerDefinition.options);
+            const containerType = containerDefinition.type || components.ComponentContainer;
+            const container = new containerType(containerDefinition.options);
             if (containerDefinition.components) {
                 containerDefinition.components.forEach(function(componentDefinition, index) {
-                    var definition = _.merge(
-                        {}, containerDefinition.defaultDefinition || {}, componentDefinition);
+                    const definition = mergeDefinitions({}, containerDefinition.defaultDefinition, componentDefinition);
                     container[index] = this.createComponent(definition);
                 }, this);
             }
@@ -1342,7 +1629,7 @@
          * @private
          */
         createComponent: function(definition) {
-            var component = null;
+            let component = null;
             if (definition && definition.type) {
                 if (definition.type.prototype instanceof components.ComponentContainer) {
                     component = this.createComponentContainer(definition);
@@ -1369,15 +1656,16 @@
                 layerManager.register(implementation, definition && definition.shift === true);
             } else if (implementation instanceof components.ComponentContainer) {
                 Object.keys(implementation).forEach(function(name) {
-                    var definitionName = definition ? definition[name] : null;
+                    const definitionName = definition ? definition[name] : null;
                     this.registerComponents(layerManager, definitionName, implementation[name]);
                 }, this);
             }
         },
     });
 
-    var exports = {};
+    const exports = {};
     exports.deriveFrom = deriveFrom;
+    exports.ParameterComponent = ParameterComponent;
     exports.ShiftButton = ShiftButton;
     exports.Trigger = Trigger;
     exports.CustomButton = CustomButton;
@@ -1386,6 +1674,7 @@
     exports.BlinkingButton = BlinkingButton;
     exports.DirectionEncoder = DirectionEncoder;
     exports.RangeAwareEncoder = RangeAwareEncoder;
+    exports.RangeAwarePot = RangeAwarePot;
     exports.EnumToggleButton = EnumToggleButton;
     exports.EnumEncoder = EnumEncoder;
     exports.LoopEncoder = LoopEncoder;
@@ -1395,5 +1684,5 @@
     exports.Publisher = Publisher;
     exports.LayerManager = LayerManager;
     exports.GenericMidiController = GenericMidiController;
-    global.behringer = _.assign(global.behringer, {extension: exports});
+    global.behringer = Object.assign(global.behringer || {}, {extension: exports});
 })(this);

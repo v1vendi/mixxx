@@ -1,31 +1,46 @@
 // Tests for enginebuffer.cpp
 
-#include <gtest/gtest.h>
 #include <gmock/gmock.h>
-#include <QtDebug>
-#include <QTest>
+#include <gtest/gtest.h>
 
+#include <QString>
+#include <QTest>
+#include <QtDebug>
+
+#ifdef __RUBBERBAND__
+#include <QSemaphore>
+
+#include "engine/bufferscalers/rubberbandworkerpool.h"
+#endif
+
+#include "control/controlobject.h"
+#include "engine/controls/ratecontrol.h"
+#include "engine/defs_keylock.h"
 #include "mixer/basetrackplayer.h"
 #include "preferences/usersettings.h"
-#include "control/controlobject.h"
-#include "test/mockedenginebackendtest.h"
 #include "test/mixxxtest.h"
+#include "test/mockedenginebackendtest.h"
 #include "test/signalpathtest.h"
-#include "engine/controls/ratecontrol.h"
 
 // In case any of the test in this file fail. You can use the audioplot.py tool
 // in the tools folder to visually compare the results of the enginebuffer
 // with the golden test data.
+
+namespace {
+const QString kAppGroup = QStringLiteral("[App]");
+}
 
 class EngineBufferTest : public MockedEngineBackendTest {};
 
 class EngineBufferE2ETest : public SignalPathTest {};
 
 TEST_F(EngineBufferTest, DisableKeylockResetsPitch) {
-    // To prevent one-slider users from getting stuck on a key, unsetting
-    // keylock resets the musical pitch.
+    // To prevent one-slider users from getting stuck on a key,
+    // KeyunlockMode::ResetLockedKey resets the musical pitch.
     ControlObject::set(ConfigKey(m_sGroup1, "keylockMode"),
-                       1.0);  // kLockCurrentKey;
+            static_cast<double>(KeylockMode::LockCurrentKey));
+    ControlObject::set(ConfigKey(m_sGroup1, "keyunlockMode"),
+            static_cast<double>(KeyunlockMode::ResetLockedKey));
     ControlObject::set(ConfigKey(m_sGroup1, "file_bpm"), 128.0);
     ControlObject::set(ConfigKey(m_sGroup1, "keylock"), 1.0);
     ControlObject::set(ConfigKey(m_sGroup1, "pitch"), 0.5);
@@ -37,10 +52,27 @@ TEST_F(EngineBufferTest, DisableKeylockResetsPitch) {
     ASSERT_EQ(0.0, ControlObject::get(ConfigKey(m_sGroup1, "pitch")));
 }
 
+TEST_F(EngineBufferTest, DisableKeylockKeepsPitch) {
+    // Pitch must not change when unlocking with KeyunlockMode::KeepLockedKey.
+    ControlObject::set(ConfigKey(m_sGroup1, "keylockMode"),
+            static_cast<double>(KeylockMode::LockCurrentKey));
+    ControlObject::set(ConfigKey(m_sGroup1, "keyunlockMode"),
+            static_cast<double>(KeyunlockMode::KeepLockedKey));
+    ControlObject::set(ConfigKey(m_sGroup1, "file_bpm"), 128.0);
+    ControlObject::set(ConfigKey(m_sGroup1, "keylock"), 1.0);
+    ControlObject::set(ConfigKey(m_sGroup1, "pitch"), 0.5);
+    ProcessBuffer();
+
+    ControlObject::set(ConfigKey(m_sGroup1, "keylock"), 0.0);
+    // We require a buffer process to see that the keylock state has changed.
+    ProcessBuffer();
+    ASSERT_NEAR(0.5, ControlObject::get(ConfigKey(m_sGroup1, "pitch")), 1e-10);
+}
+
 TEST_F(EngineBufferTest, TrackLoadResetsPitch) {
     // When a new track is loaded, the pitch value should be reset.
-    config()->set(ConfigKey("[Controls]","SpeedAutoReset"),
-                  ConfigValue(BaseTrackPlayer::RESET_PITCH));
+    config()->setValue(ConfigKey("[Controls]", "SpeedAutoReset"),
+            BaseTrackPlayer::TrackLoadReset::RESET_PITCH);
     ControlObject::set(ConfigKey(m_sGroup1, "file_bpm"), 128.0);
     ControlObject::set(ConfigKey(m_sGroup1, "pitch_adjust"), 0.5);
     ProcessBuffer();
@@ -50,15 +82,47 @@ TEST_F(EngineBufferTest, TrackLoadResetsPitch) {
     ASSERT_NEAR(0.0, ControlObject::get(ConfigKey(m_sGroup1, "pitch_adjust")), 1e-10);
 }
 
+TEST_F(EngineBufferTest, TrackLoadResetsPitch_LockCurrentKey) {
+    // The pitch should be reset to 0 when a new track was loaded when
+    // * rate is not 0
+    // * keylock is ON
+    // * keylock mode is LockCurrentKey,
+    // * Reset Pitch on track load option is enabled
+    //
+    // First test case:
+    // * change tempo with key unlocked -> pitch changes
+    // * lock key
+    // // * reset pitch -> is now 0 OPTIONAL
+    // * load another track -> pitch should (still) be 0
+    config()->setValue(ConfigKey("[Controls]", "SpeedAutoReset"),
+            BaseTrackPlayer::TrackLoadReset::RESET_PITCH);
+    ControlObject::set(ConfigKey(m_sGroup1, "keylockMode"),
+            static_cast<double>(KeylockMode::LockCurrentKey));
+    ControlObject::set(ConfigKey(m_sGroup1, "rate"), 0.5);
+    ControlObject::set(ConfigKey(m_sGroup1, "keylock"), 1.0);
+    ControlObject::set(ConfigKey(m_sGroup1, "reset_key"), 1.0);
+    ProcessBuffer();
+    // Note that pitch_adjust is NOT reset to 0 with KeylockMode::LockCurrentKey
+    ASSERT_DOUBLE_EQ(0.0, ControlObject::get(ConfigKey(m_sGroup1, "pitch")));
+    ProcessBuffer();
+
+    m_pMixerDeck1->loadFakeTrack(false, 0.0);
+    ProcessBuffer();
+
+    ASSERT_DOUBLE_EQ(0.0, ControlObject::get(ConfigKey(m_sGroup1, "pitch")));
+}
+
 TEST_F(EngineBufferTest, PitchRoundtrip) {
     ControlObject::set(ConfigKey(m_sGroup1, "keylock"), 0.0);
     ControlObject::set(ConfigKey(m_sGroup1, "keylockMode"),
-                       0.0);  // kLockOriginalKey;
+            static_cast<double>(KeylockMode::LockOriginalKey));
+    ControlObject::set(ConfigKey(m_sGroup1, "keyunlockMode"),
+            static_cast<double>(KeyunlockMode::ResetLockedKey));
     ProcessBuffer();
     // we are in kPakmOffsetScaleReseting mode
     ControlObject::set(ConfigKey(m_sGroup1, "rate"), 0.5);
     ProcessBuffer();
-    // pitch must not change
+    // pitch_adjust must not change
     ASSERT_DOUBLE_EQ(0.0,
                      ControlObject::get(ConfigKey(m_sGroup1, "pitch_adjust")));
 
@@ -69,26 +133,50 @@ TEST_F(EngineBufferTest, PitchRoundtrip) {
 
     ControlObject::set(ConfigKey(m_sGroup1, "keylock"), 1.0);
     ProcessBuffer();
-    // pitch and speed must not change
-    ASSERT_DOUBLE_EQ(0.5,
-                     ControlObject::get(ConfigKey(m_sGroup1, "pitch_adjust")));
+    // pitch is reset, as well as pitch_adjust
+    // speed must not change, pitch and pitch_adjust must be 0
     ASSERT_DOUBLE_EQ(0.5, ControlObject::get(ConfigKey(m_sGroup1, "rate")));
+    ASSERT_DOUBLE_EQ(0.0, ControlObject::get(ConfigKey(m_sGroup1, "pitch")));
+    ASSERT_DOUBLE_EQ(0.0, ControlObject::get(ConfigKey(m_sGroup1, "pitch_adjust")));
 
     ControlObject::set(ConfigKey(m_sGroup1, "keylockMode"),
-                       1.0);  // kLockCurrentKey;
+            static_cast<double>(KeylockMode::LockCurrentKey));
     ProcessBuffer();
     // rate must not change
     ASSERT_DOUBLE_EQ(0.5, ControlObject::get(ConfigKey(m_sGroup1, "rate")));
     // pitch must reflect the absolute pitch
-    ASSERT_NEAR(0.5, ControlObject::get(ConfigKey(m_sGroup1, "pitch")), 1e-10);
+    ASSERT_DOUBLE_EQ(0.0, ControlObject::get(ConfigKey(m_sGroup1, "pitch")));
 
     ControlObject::set(ConfigKey(m_sGroup1, "keylockMode"),
-                       0.0);  // kLockOriginalKey;
+            static_cast<double>(KeylockMode::LockOriginalKey));
     ProcessBuffer();
     // rate must not change
-    ASSERT_NEAR(0.5, ControlObject::get(ConfigKey(m_sGroup1, "pitch")), 1e-10);
-    // pitch must reflect the pitch shift only
     ASSERT_DOUBLE_EQ(0.5, ControlObject::get(ConfigKey(m_sGroup1, "rate")));
+    // pitch must be 0
+    ASSERT_NEAR(0.0, ControlObject::get(ConfigKey(m_sGroup1, "pitch")), 1e-10);
+}
+
+#ifdef __RUBBERBAND__
+TEST(RubberBandWorkerPoolTest, AcceptsTasksUpToWorkerLimit) {
+    struct TestPool : RubberBandWorkerPool {};
+    QSemaphore releaseWorkers;
+    TestPool pool;
+
+    EXPECT_EQ(pool.activeThreadCount(), 0);
+    const int workerLimit = pool.maxThreadCount();
+    int acceptedTasks = 0;
+    for (int worker = 0; worker < workerLimit; ++worker) {
+        auto* task = QRunnable::create([&releaseWorkers] { releaseWorkers.acquire(); });
+        if (pool.tryStart(task)) {
+            ++acceptedTasks;
+        } else {
+            delete task;
+        }
+    }
+    releaseWorkers.release(acceptedTasks);
+    pool.waitForDone();
+
+    EXPECT_EQ(acceptedTasks, workerLimit);
 }
 
 TEST_F(EngineBufferTest, SlowRubberBand) {
@@ -102,8 +190,8 @@ TEST_F(EngineBufferTest, SlowRubberBand) {
     ControlObject::set(ConfigKey(m_sGroup1, "rateSearch"), 0.0072);
 
     // With Soundtouch, it should switch the scaler as well
-    ControlObject::set(ConfigKey("[Master]", "keylock_engine"),
-                       static_cast<double>(EngineBuffer::SOUNDTOUCH));
+    ControlObject::set(ConfigKey(kAppGroup, QStringLiteral("keylock_engine")),
+            static_cast<double>(EngineBuffer::KeylockEngine::SoundTouch));
     ProcessBuffer();
     EXPECT_EQ(m_pMockScaleVinyl1, m_pChannel1->getEngineBuffer()->m_pScale);
 
@@ -112,18 +200,19 @@ TEST_F(EngineBufferTest, SlowRubberBand) {
     ProcessBuffer();
 
     // With Rubberband, and transport stopped it should be still keylock
-    ControlObject::set(ConfigKey("[Master]", "keylock_engine"),
-                       static_cast<double>(EngineBuffer::RUBBERBAND));
+    ControlObject::set(ConfigKey(kAppGroup, QStringLiteral("keylock_engine")),
+            static_cast<double>(EngineBuffer::KeylockEngine::RubberBandFaster));
     ControlObject::set(ConfigKey(m_sGroup1, "rateSearch"), 0.0);
     ProcessBuffer();
     EXPECT_EQ(m_pMockScaleKeylock1, m_pChannel1->getEngineBuffer()->m_pScale);
 
     ControlObject::set(ConfigKey(m_sGroup1, "rateSearch"), 0.0072);
 
-    // Paying at low rate, the vinyl scaler should be used
+    // Playing at low rate, the vinyl scaler should be used
     ProcessBuffer();
     EXPECT_EQ(m_pMockScaleVinyl1, m_pChannel1->getEngineBuffer()->m_pScale);
 }
+#endif
 
 TEST_F(EngineBufferTest, ScalerNoTransport) {
     // normally use the Vinyl scaler
@@ -204,8 +293,8 @@ TEST_F(EngineBufferTest, ResetPitchAdjustUsesLinear) {
 TEST_F(EngineBufferE2ETest, SoundTouchCrashTest) {
     // Soundtouch has a bug where a pitch value of zero causes an infinite loop
     // and crash.
-    ControlObject::set(ConfigKey("[Master]", "keylock_engine"),
-                       static_cast<double>(EngineBuffer::SOUNDTOUCH));
+    ControlObject::set(ConfigKey(kAppGroup, QStringLiteral("keylock_engine")),
+            static_cast<double>(EngineBuffer::KeylockEngine::SoundTouch));
     ControlObject::set(ConfigKey(m_sGroup1, "pitch"), 1.2);
     ControlObject::set(ConfigKey(m_sGroup1, "rate"), 0.05);
     ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
@@ -225,15 +314,15 @@ TEST_F(EngineBufferE2ETest, BasicProcessingTest) {
     ControlObject::set(ConfigKey(m_sGroup1, "rate"), 0.05);
     ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
     ProcessBuffer();
-    assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                 kProcessBufferSize, "BasicProcessingTestPlay");
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("BasicProcessingTestPlay"));
     ProcessBuffer();
-    assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                 kProcessBufferSize, "BasicProcessingTestPlaying");
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("BasicProcessingTestPlaying"));
     ControlObject::set(ConfigKey(m_sGroup1, "play"), 0.0);
     ProcessBuffer();
-    assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                 kProcessBufferSize, "BasicProcessingTestPause");
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("BasicProcessingTestPause"));
 }
 
 TEST_F(EngineBufferE2ETest, ScratchTest) {
@@ -241,13 +330,13 @@ TEST_F(EngineBufferE2ETest, ScratchTest) {
     // to the other.
     ControlObject::set(ConfigKey(m_sGroup1, "scratch2_enable"), 1.0);
     ControlObject::set(ConfigKey(m_sGroup1, "scratch2"), 1.1);
-    m_pChannel1->getEngineBuffer()->queueNewPlaypos(450,
-                                                    EngineBuffer::SEEK_EXACT);
+    m_pChannel1->getEngineBuffer()->queueNewPlaypos(
+            mixxx::audio::FramePos(225), EngineBuffer::SEEK_EXACT);
     ProcessBuffer();
     ControlObject::set(ConfigKey(m_sGroup1, "scratch2"), -1.1);
     ProcessBuffer();
-    assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                 kProcessBufferSize, "ScratchTestMaster");
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("ScratchTestMain"));
 }
 
 TEST_F(EngineBufferE2ETest, ScratchTestStart) {
@@ -260,8 +349,8 @@ TEST_F(EngineBufferE2ETest, ScratchTestStart) {
     ProcessBuffer();
     ControlObject::set(ConfigKey(m_sGroup1, "scratch2"), 0.5);
     ProcessBuffer();
-    assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                 kProcessBufferSize, "ScratchTestStart");
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("ScratchTestStart"));
 }
 
 TEST_F(EngineBufferE2ETest, ReverseTest) {
@@ -271,61 +360,63 @@ TEST_F(EngineBufferE2ETest, ReverseTest) {
     ProcessBuffer();
     ControlObject::set(ConfigKey(m_sGroup1, "reverse"), 1.0);
     ProcessBuffer();
-    assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                 kProcessBufferSize, "ReverseTest");
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("ReverseTest"));
 }
 
 // DISABLED: This test is too dependent on the sound touch library version.
 TEST_F(EngineBufferE2ETest, DISABLED_SoundTouchToggleTest) {
    // Test various cases where SoundTouch toggles on and off.
-   ControlObject::set(ConfigKey("[Master]", "keylock_engine"),
-                      static_cast<double>(EngineBuffer::SOUNDTOUCH));
-   ControlObject::set(ConfigKey(m_sGroup1, "rate"), 0.5);
-   ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
-   ProcessBuffer();
-   // Test transition from vinyl to keylock
-   ControlObject::set(ConfigKey(m_sGroup1, "keylock"), 1.0);
-   ProcessBuffer();
-   assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                kProcessBufferSize, "SoundTouchTest");
-   // Test transition from keylock to vinyl due to slow speed.
-   ControlObject::set(ConfigKey(m_sGroup1, "play"), 0.0);
-   ControlObject::set(ConfigKey(m_sGroup1, "rateSearch"), 0.0072);
-   ProcessBuffer();
-   assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                kProcessBufferSize, "SoundTouchTestSlow");
-   // Test transition back to keylock due to regular speed.
-   ControlObject::set(ConfigKey(m_sGroup1, "rateSearch"), 1.0);
-   ProcessBuffer();
-   assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                kProcessBufferSize, "SoundTouchTestRegular");
+    ControlObject::set(ConfigKey(kAppGroup, QStringLiteral("keylock_engine")),
+            static_cast<double>(EngineBuffer::KeylockEngine::SoundTouch));
+    ControlObject::set(ConfigKey(m_sGroup1, "rate"), 0.5);
+    ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
+    ProcessBuffer();
+    // Test transition from vinyl to keylock
+    ControlObject::set(ConfigKey(m_sGroup1, "keylock"), 1.0);
+    ProcessBuffer();
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("SoundTouchTest"));
+    // Test transition from keylock to vinyl due to slow speed.
+    ControlObject::set(ConfigKey(m_sGroup1, "play"), 0.0);
+    ControlObject::set(ConfigKey(m_sGroup1, "rateSearch"), 0.0072);
+    ProcessBuffer();
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("SoundTouchTestSlow"));
+    // Test transition back to keylock due to regular speed.
+    ControlObject::set(ConfigKey(m_sGroup1, "rateSearch"), 1.0);
+    ProcessBuffer();
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("SoundTouchTestRegular"));
 }
 
+#ifdef __RUBBERBAND__
 // DISABLED: This test is too dependent on the rubber band library version.
 TEST_F(EngineBufferE2ETest, DISABLED_RubberbandToggleTest) {
    // Test various cases where Rubberband toggles on and off.
-   ControlObject::set(ConfigKey("[Master]", "keylock_engine"),
-                      static_cast<double>(EngineBuffer::RUBBERBAND));
-   ControlObject::set(ConfigKey(m_sGroup1, "rate"), 0.5);
-   ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
-   ProcessBuffer();
-   // Test transition from vinyl to keylock
-   ControlObject::set(ConfigKey(m_sGroup1, "keylock"), 1.0);
-   ProcessBuffer();
-   assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                kProcessBufferSize, "RubberbandTest");
-   // Test transition from keylock to vinyl due to slow speed.
-   ControlObject::set(ConfigKey(m_sGroup1, "play"), 0.0);
-   ControlObject::set(ConfigKey(m_sGroup1, "rateSearch"), 0.0072);
-   ProcessBuffer();
-   assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                kProcessBufferSize, "RubberbandTestSlow");
-   // Test transition back to keylock due to regular speed.
-   ControlObject::set(ConfigKey(m_sGroup1, "rateSearch"), 1.0);
-   ProcessBuffer();
-   assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                kProcessBufferSize, "RubberbandTestRegular");
+    ControlObject::set(ConfigKey(kAppGroup, QStringLiteral("keylock_engine")),
+            static_cast<double>(EngineBuffer::KeylockEngine::RubberBandFaster));
+    ControlObject::set(ConfigKey(m_sGroup1, "rate"), 0.5);
+    ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
+    ProcessBuffer();
+    // Test transition from vinyl to keylock
+    ControlObject::set(ConfigKey(m_sGroup1, "keylock"), 1.0);
+    ProcessBuffer();
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("RubberbandTest"));
+    // Test transition from keylock to vinyl due to slow speed.
+    ControlObject::set(ConfigKey(m_sGroup1, "play"), 0.0);
+    ControlObject::set(ConfigKey(m_sGroup1, "rateSearch"), 0.0072);
+    ProcessBuffer();
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("RubberbandTestSlow"));
+    // Test transition back to keylock due to regular speed.
+    ControlObject::set(ConfigKey(m_sGroup1, "rateSearch"), 1.0);
+    ProcessBuffer();
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("RubberbandTestRegular"));
 }
+#endif
 
 // DISABLED: This test is too dependent on the sound touch library version.
 // NOTE(uklotzde, 2018-01-10): We have also seen spurious failures on the
@@ -335,18 +426,18 @@ TEST_F(EngineBufferE2ETest, DISABLED_RubberbandToggleTest) {
 TEST_F(EngineBufferE2ETest, DISABLED_KeylockReverseTest) {
     // Confirm that when toggling reverse while keylock is on, interpolation
     // is smooth.
-    ControlObject::set(ConfigKey("[Master]", "keylock_engine"),
-                       static_cast<double>(EngineBuffer::SOUNDTOUCH));
+    ControlObject::set(ConfigKey(kAppGroup, QStringLiteral("keylock_engine")),
+            static_cast<double>(EngineBuffer::KeylockEngine::SoundTouch));
     ControlObject::set(ConfigKey(m_sGroup1, "keylockMode"),
-                       0.0);
+            static_cast<double>(KeylockMode::LockOriginalKey));
     ControlObject::set(ConfigKey(m_sGroup1, "rate"), 0.5);
     ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
     ControlObject::set(ConfigKey(m_sGroup1, "keylock"), 1.0);
     ProcessBuffer();
     ControlObject::set(ConfigKey(m_sGroup1, "reverse"), 1.0);
     ProcessBuffer();
-    assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                 kProcessBufferSize, "KeylockReverseTest");
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("KeylockReverseTest"));
 }
 
 TEST_F(EngineBufferE2ETest, SeekTest) {
@@ -354,18 +445,18 @@ TEST_F(EngineBufferE2ETest, SeekTest) {
     ControlObject::set(ConfigKey(m_sGroup1, "rate"), 0.0);
     ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
     ProcessBuffer();
-    m_pChannel1->getEngineBuffer()->queueNewPlaypos(1000,
-                                                    EngineBuffer::SEEK_EXACT);
+    m_pChannel1->getEngineBuffer()->queueNewPlaypos(
+            mixxx::audio::FramePos(500), EngineBuffer::SEEK_EXACT);
     ProcessBuffer();
-    assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                 kProcessBufferSize, "SeekTest");
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("SeekTest"));
 }
 
 TEST_F(EngineBufferE2ETest, SoundTouchReverseTest) {
     // This test must not crash when changing to reverse while pitch is tweaked
-    // Testing bug #1458263
-    ControlObject::set(ConfigKey("[Master]", "keylock_engine"),
-                       static_cast<double>(EngineBuffer::SOUNDTOUCH));
+    // Testing issue #8061
+    ControlObject::set(ConfigKey(kAppGroup, QStringLiteral("keylock_engine")),
+            static_cast<double>(EngineBuffer::KeylockEngine::SoundTouch));
     ControlObject::set(ConfigKey(m_sGroup1, "pitch"), -1);
     ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
     ProcessBuffer();
@@ -375,11 +466,12 @@ TEST_F(EngineBufferE2ETest, SoundTouchReverseTest) {
     // on the uses library version
 }
 
+#ifdef __RUBBERBAND__
 TEST_F(EngineBufferE2ETest, RubberbandReverseTest) {
     // This test must not crash when changing to reverse while pitch is tweaked
-    // Testing bug #1458263
-    ControlObject::set(ConfigKey("[Master]", "keylock_engine"),
-                       static_cast<double>(EngineBuffer::RUBBERBAND));
+    // Testing issue #8061
+    ControlObject::set(ConfigKey(kAppGroup, QStringLiteral("keylock_engine")),
+            static_cast<double>(EngineBuffer::KeylockEngine::RubberBandFaster));
     ControlObject::set(ConfigKey(m_sGroup1, "pitch"), -1);
     ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
     ProcessBuffer();
@@ -388,49 +480,50 @@ TEST_F(EngineBufferE2ETest, RubberbandReverseTest) {
     // Note: we cannot compare a golden buffer here, because the result depends
     // on the uses library version
 }
+#endif
 
 TEST_F(EngineBufferE2ETest, CueGotoAndStopTest) {
     // Be sure, that the Crossfade buffer is processed only once
-    // Bug #1504838
+    // Issue #8251
     ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
     ProcessBuffer();
     ControlObject::set(ConfigKey(m_sGroup1, "cue_gotoandstop"), 1.0);
     ProcessBuffer();
-    assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                 kProcessBufferSize, "CueGotoAndStopTest");
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("CueGotoAndStopTest"));
 }
 
 TEST_F(EngineBufferE2ETest, CueGotoAndPlayTest) {
     // Be sure, cue seek is not overwritten by quantization seek
-    // Bug #1504503
+    // Issue #8249
     ControlObject::set(ConfigKey(m_sGroup1, "quantize"), 1.0);
     ControlObject::set(ConfigKey(m_sGroup1, "cue_point"), 0.0);
     m_pChannel1->getEngineBuffer()->queueNewPlaypos(
-            1000, EngineBuffer::SEEK_EXACT);
+            mixxx::audio::FramePos(500), EngineBuffer::SEEK_EXACT);
     ProcessBuffer();
     ControlObject::set(ConfigKey(m_sGroup1, "cue_gotoandplay"), 1.0);
     ProcessBuffer();
-    assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                 kProcessBufferSize, "CueGotoAndPlayTest");
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("CueGotoAndPlayTest"));
 }
 
 TEST_F(EngineBufferE2ETest, CueStartPlayTest) {
     // Be sure, cue seek is not overwritten by quantization seek
-    // Bug #1504851
+    // Issue #8252
     ControlObject::set(ConfigKey(m_sGroup1, "play"), 1.0);
     ProcessBuffer();
     ControlObject::set(ConfigKey(m_sGroup1, "start_play"), 1.0);
     ProcessBuffer();
-    assertBufferMatchesReference(m_pEngineMaster->masterBuffer(),
-                                 kProcessBufferSize, "StartPlayTest");
+    assertBufferMatchesReference(m_pEngineMixer->getMainBuffer(),
+            QStringLiteral("StartPlayTest"));
 }
 
 TEST_F(EngineBufferE2ETest, CueGotoAndPlayDenon) {
     // Be sure, cue point is not moved
-    // enable Denon mode Bug #1504934
+    // enable Denon mode issue #8254
     ControlObject::set(ConfigKey(m_sGroup1, "cue_mode"), 2.0); // CUE_MODE_DENON
     m_pChannel1->getEngineBuffer()->queueNewPlaypos(
-            1000, EngineBuffer::SEEK_EXACT);
+            mixxx::audio::FramePos(500), EngineBuffer::SEEK_EXACT);
     ProcessBuffer();
     double cueBefore = ControlObject::get(ConfigKey(m_sGroup1, "cue_point"));
     ControlObject::set(ConfigKey(m_sGroup1, "cue_gotoandplay"), 1.0);

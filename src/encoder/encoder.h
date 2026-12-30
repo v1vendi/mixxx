@@ -1,44 +1,58 @@
 #pragma once
 
-#include "util/memory.h"
-#include "util/types.h"
-#include "preferences/usersettings.h"
-#include "encoder/encodersettings.h"
+#include <chrono>
+#include <memory>
+
 #include "encoder/encoderrecordingsettings.h"
-#include "encoder/encodercallback.h"
+#include "encoder/encodersettings.h"
+#include "preferences/usersettings.h"
+#include "util/types.h"
+
+class EncoderCallback;
+
+namespace mixxx {
+namespace audio {
+class SampleRate;
+} // namespace audio
+} // namespace mixxx
 
 class Encoder {
   public:
-        class Format {
-            public:
-              Format(const QString& labelIn,
-                      const QString& nameIn,
-                      bool losslessIn,
-                      const QString& fileExtIn)
-                      : label(labelIn),
-                        internalName(nameIn),
-                        lossless(losslessIn),
-                        fileExtension(fileExtIn) {
-              }
-            QString label;
-            QString internalName;
-            bool lossless;
-            QString fileExtension;
-        };
+    struct Format {
+        QString label;
+        QString internalName;
+        bool lossless;
+        QString fileExtension;
+    };
 
     Encoder() {}
     virtual ~Encoder() = default;
 
-    virtual int initEncoder(int samplerate, QString* pUserErrorMessage) = 0;
+    virtual int initEncoder(mixxx::audio::SampleRate sampleRate,
+            QString* pUserErrorMessage) = 0;
     // encodes the provided buffer of audio.
-    virtual void encodeBuffer(const CSAMPLE *samples, const int size) = 0;
+    virtual void encodeBuffer(const CSAMPLE* samples, const std::size_t bufferSize) = 0;
     // Adds metadata to the encoded audio, i.e., the ID3 tag. Currently only used
     // by EngineRecord, ShoutConnection does something different.
-    virtual void updateMetaData(const QString& artist, const QString& title, const QString& album) = 0;
+    virtual void updateMetaData(const QString& artist,
+            const QString& title,
+            const QString& album,
+            std::chrono::seconds timestamp = {}) = 0;
     // called at the end when encoding is finished
     virtual void flush() = 0;
     // Setup the encoder with the specific settings
     virtual void setEncoderSettings(const EncoderSettings& settings) = 0;
+
+  protected:
+    void addToTracklist(const QString& artist,
+            const QString& title,
+            std::chrono::seconds timestamp);
+    const QStringList& getTrackList() const {
+        return m_trackList;
+    }
+
+  private:
+    QStringList m_trackList;
 };
 
 typedef std::shared_ptr<Encoder> EncoderPointer;

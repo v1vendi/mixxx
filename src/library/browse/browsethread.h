@@ -7,7 +7,6 @@
 #include <QList>
 #include <QMutex>
 #include <QSharedPointer>
-#include <QStandardItem>
 #include <QThread>
 #include <QWaitCondition>
 #include <QWeakPointer>
@@ -23,6 +22,9 @@
 // other than the GUI thread.
 class BrowseTableModel;
 class BrowseThread;
+class QStandardItem;
+
+using BrowseTableItems = QList<QList<QStandardItem*>>;
 
 typedef QSharedPointer<BrowseThread> BrowseThreadPointer;
 
@@ -35,7 +37,7 @@ class BrowseThread : public QThread {
     static BrowseThreadPointer getInstanceRef();
 
   signals:
-    void rowsAppended(const QList< QList<QStandardItem*> >&, BrowseTableModel*);
+    void rowsAppended(const BrowseTableItems&, BrowseTableModel*);
     void clearModel(BrowseTableModel*);
 
   private:

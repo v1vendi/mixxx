@@ -1,31 +1,52 @@
 #include "library/browse/browsetablemodel.h"
 
 #include <QMessageBox>
-#include <QMetaType>
+#include <QMimeData>
 #include <QStringList>
-#include <QTableView>
 #include <QUrl>
-#include <QtConcurrentRun>
-#include <QtSql>
 
-#include "control/controlobject.h"
 #include "library/browse/browsetablemodel.h"
 #include "library/browse/browsethread.h"
-#include "library/previewbuttondelegate.h"
+#include "library/tabledelegates/previewbuttondelegate.h"
 #include "library/trackcollection.h"
 #include "library/trackcollectionmanager.h"
 #include "mixer/playerinfo.h"
 #include "mixer/playermanager.h"
 #include "moc_browsetablemodel.cpp"
+#include "recording/recordingmanager.h"
 #include "track/track.h"
-#include "util/compatibility.h"
+#include "util/clipboard.h"
 #include "widget/wlibrarytableview.h"
+
+namespace {
+
+/// Helper to insert values into a QList with specific indices.
+///
+/// *For legacy code only - Do not use for new code!*
+template<typename T>
+void listAppendOrReplaceAt(QList<T>* pList, int index, const T& value) {
+    VERIFY_OR_DEBUG_ASSERT(index <= pList->size()) {
+        qWarning() << "listAppendOrReplaceAt: Padding list with"
+                   << (index - pList->size()) << "default elements";
+        while (index > pList->size()) {
+            pList->append(T());
+        }
+    }
+    VERIFY_OR_DEBUG_ASSERT(index == pList->size()) {
+        pList->replace(index, value);
+        return;
+    }
+    pList->append(value);
+}
+
+} // anonymous namespace
 
 BrowseTableModel::BrowseTableModel(QObject* parent,
         TrackCollectionManager* pTrackCollectionManager,
-        RecordingManager* pRecordingManager)
+        RecordingManager* pRecordingManager,
+        const char* nameSpace)
         : TrackModel(pTrackCollectionManager->internalCollection()->database(),
-                  "mixxx.db.model.browse"),
+                  nameSpace),
           QStandardItemModel(parent),
           m_pTrackCollectionManager(pTrackCollectionManager),
           m_pRecordingManager(pRecordingManager),
@@ -55,18 +76,16 @@ BrowseTableModel::BrowseTableModel(QObject* parent,
     listAppendOrReplaceAt(&headerLabels, COLUMN_FILE_CREATION_TIME, tr("File Created"));
     listAppendOrReplaceAt(&headerLabels, COLUMN_REPLAYGAIN, tr("ReplayGain"));
 
-    addSearchColumn(COLUMN_FILENAME);
-    addSearchColumn(COLUMN_ARTIST);
-    addSearchColumn(COLUMN_ALBUM);
-    addSearchColumn(COLUMN_TITLE);
-    addSearchColumn(COLUMN_GENRE);
-    addSearchColumn(COLUMN_COMPOSER);
-    addSearchColumn(COLUMN_KEY);
-    addSearchColumn(COLUMN_COMMENT);
-    addSearchColumn(COLUMN_ALBUMARTIST);
-    addSearchColumn(COLUMN_GROUPING);
-    addSearchColumn(COLUMN_FILE_MODIFIED_TIME);
-    addSearchColumn(COLUMN_FILE_CREATION_TIME);
+    m_searchColumns = {
+            COLUMN_FILENAME,
+            COLUMN_ARTIST,
+            COLUMN_ALBUM,
+            COLUMN_TITLE,
+            COLUMN_GENRE,
+            COLUMN_COMPOSER,
+            COLUMN_COMMENT,
+            COLUMN_ALBUMARTIST,
+            COLUMN_GROUPING};
 
     setDefaultSort(COLUMN_FILENAME, Qt::AscendingOrder);
 
@@ -137,8 +156,8 @@ BrowseTableModel::BrowseTableModel(QObject* parent,
 
     setHorizontalHeaderLabels(headerLabels);
     // register the QList<T> as a metatype since we use QueuedConnection below
-    qRegisterMetaType<QList<QList<QStandardItem*> > >(
-            "QList< QList<QStandardItem*> >");
+    qRegisterMetaType<QList<QList<QStandardItem*>>>(
+            "QList< QList<QStandardItem*>>");
     qRegisterMetaType<BrowseTableModel*>("BrowseTableModel*");
 
     m_pBrowseThread = BrowseThread::getInstanceRef();
@@ -155,10 +174,12 @@ BrowseTableModel::BrowseTableModel(QObject* parent,
             Qt::QueuedConnection);
 
     connect(&PlayerInfo::instance(),
-            &PlayerInfo::trackLoaded,
+            &PlayerInfo::trackChanged,
             this,
-            &BrowseTableModel::trackLoaded);
-    trackLoaded(m_previewDeckGroup, PlayerInfo::instance().getTrackInfo(m_previewDeckGroup));
+            &BrowseTableModel::trackChanged);
+    trackChanged(m_previewDeckGroup,
+            PlayerInfo::instance().getTrackInfo(m_previewDeckGroup),
+            TrackPointer());
 }
 
 BrowseTableModel::~BrowseTableModel() {
@@ -181,12 +202,18 @@ const QList<int>& BrowseTableModel::searchColumns() const {
     return m_searchColumns;
 }
 
-void BrowseTableModel::addSearchColumn(int index) {
-    m_searchColumns.push_back(index);
-}
-
 void BrowseTableModel::setPath(mixxx::FileAccess path) {
-    m_pBrowseThread->executePopulation(std::move(path), this);
+    VERIFY_OR_DEBUG_ASSERT(m_pBrowseThread) {
+        return;
+    }
+
+    if (path.info().hasLocation() && path.info().isDir()) {
+        m_currentDirectory = path.info().location();
+        m_pBrowseThread->executePopulation(std::move(path), this);
+    } else {
+        m_currentDirectory = {};
+        m_pBrowseThread->executePopulation({}, this);
+    }
 }
 
 TrackPointer BrowseTableModel::getTrack(const QModelIndex& index) const {
@@ -194,7 +221,9 @@ TrackPointer BrowseTableModel::getTrack(const QModelIndex& index) const {
 }
 
 TrackPointer BrowseTableModel::getTrackByRef(const TrackRef& trackRef) const {
-    if (m_pRecordingManager->getRecordingLocation() == trackRef.getLocation()) {
+    if (m_pRecordingManager &&
+            m_pRecordingManager->getRecordingLocation() ==
+                    trackRef.getLocation()) {
         QMessageBox::critical(nullptr,
                 tr("Mixxx Library"),
                 tr("Could not load the following file because it is in use by "
@@ -229,9 +258,18 @@ TrackId BrowseTableModel::getTrackId(const QModelIndex& index) const {
     } else {
         qWarning()
                 << "Track is not available in library"
-                << getTrackLocation(index);
+                << getTrackUrl(index);
         return TrackId();
     }
+}
+
+QUrl BrowseTableModel::getTrackUrl(const QModelIndex& index) const {
+    const QString trackLocation = getTrackLocation(index);
+    DEBUG_ASSERT(trackLocation.trimmed() == trackLocation);
+    if (trackLocation.isEmpty()) {
+        return {};
+    }
+    return QUrl::fromLocalFile(trackLocation);
 }
 
 CoverInfo BrowseTableModel::getCoverInfo(const QModelIndex& index) const {
@@ -241,19 +279,17 @@ CoverInfo BrowseTableModel::getCoverInfo(const QModelIndex& index) const {
     } else {
         qWarning()
                 << "Track is not available in library"
-                << getTrackLocation(index);
+                << getTrackUrl(index);
         return CoverInfo();
     }
 }
-const QVector<int> BrowseTableModel::getTrackRows(TrackId trackId) const {
-    Q_UNUSED(trackId);
+
+const QVector<int> BrowseTableModel::getTrackRows(TrackId) const {
     // We can't implement this as it stands.
     return QVector<int>();
 }
 
-void BrowseTableModel::search(const QString& searchText, const QString& extraFilter) {
-    Q_UNUSED(extraFilter);
-    Q_UNUSED(searchText);
+void BrowseTableModel::search(const QString&) {
 }
 
 const QString BrowseTableModel::currentSearch() const {
@@ -281,6 +317,20 @@ bool BrowseTableModel::isColumnHiddenByDefault(int column) {
 void BrowseTableModel::moveTrack(const QModelIndex&, const QModelIndex&) {
 }
 
+void BrowseTableModel::copyTracks(const QModelIndexList& indices) const {
+    Clipboard::start();
+    for (const QModelIndex& index : indices) {
+        if (index.isValid()) {
+            Clipboard::add(QUrl::fromLocalFile(getTrackLocation(index)));
+        }
+    }
+    Clipboard::finish();
+
+    // TODO Investigate if we can also implement cut and paste (via QFile
+    // operations) so mixxx could manage files in the filesystem, rather than
+    // having to go switch between mixxx and the system file browser.
+}
+
 void BrowseTableModel::removeTracks(const QModelIndexList&) {
 }
 
@@ -297,7 +347,7 @@ QMimeData* BrowseTableModel::mimeData(const QModelIndexList& indexes) const {
         if (index.isValid()) {
             if (!rows.contains(index.row())) {
                 rows.push_back(index.row());
-                QUrl url = mixxx::FileInfo(getTrackLocation(index)).toQUrl();
+                QUrl url = getTrackUrl(index);
                 if (!url.isValid()) {
                     qDebug() << "ERROR invalid url" << url;
                     continue;
@@ -316,16 +366,17 @@ void BrowseTableModel::slotClear(BrowseTableModel* caller_object) {
     }
 }
 
-void BrowseTableModel::slotInsert(const QList<QList<QStandardItem*> >& rows,
+void BrowseTableModel::slotInsert(const BrowseTableItems& rows,
         BrowseTableModel* caller_object) {
-    // There exists more than one BrowseTableModel in Mixxx We only want to
-    // receive items here, this object has 'ordered' by the BrowserThread
-    // (singleton)
+    // There exists more than one BrowseTableModel in Mixxx and we only want to
+    // receive items this object has 'ordered' from the BrowseThread (singleton)
     if (caller_object == this) {
+        emit saveModelState();
         //qDebug() << "BrowseTableModel::slotInsert";
         for (int i = 0; i < rows.size(); ++i) {
             appendRow(rows.at(i));
         }
+        emit restoreModelState();
     }
 }
 
@@ -334,7 +385,15 @@ TrackModel::Capabilities BrowseTableModel::getCapabilities() const {
             Capability::AddToAutoDJ |
             Capability::LoadToDeck |
             Capability::LoadToPreviewDeck |
-            Capability::LoadToSampler;
+            Capability::LoadToSampler |
+            Capability::RemoveFromDisk |
+            Capability::Sorting;
+}
+
+QString BrowseTableModel::modelKey(bool) const {
+    // Searching is handled by the proxy model, so if there is an active search
+    // modelkey is composed there, too.
+    return QStringLiteral("browse:") + m_currentDirectory;
 }
 
 Qt::ItemFlags BrowseTableModel::flags(const QModelIndex& index) const {
@@ -346,6 +405,12 @@ Qt::ItemFlags BrowseTableModel::flags(const QModelIndex& index) const {
 
     int column = index.column();
 
+#ifdef Q_OS_IOS
+    // Make items non-editable on iOS by default, since tapping any track will
+    // otherwise trigger the on-screen keyboard (even if they cannot actually
+    // be edited).
+    return defaultFlags;
+#else
     switch (column) {
     case COLUMN_FILENAME:
     case COLUMN_BITRATE:
@@ -360,16 +425,17 @@ Qt::ItemFlags BrowseTableModel::flags(const QModelIndex& index) const {
         // editable
         return defaultFlags | Qt::ItemIsEditable;
     }
+#endif
 }
 
 bool BrowseTableModel::setData(
         const QModelIndex& index,
         const QVariant& value,
-        int role) {
-    Q_UNUSED(role);
-
-    QStandardItem* item = itemFromIndex(index);
-    DEBUG_ASSERT(nullptr != item);
+        int) {
+    auto* pItem = itemFromIndex(index);
+    VERIFY_OR_DEBUG_ASSERT(pItem) {
+        return false;
+    }
 
     TrackPointer pTrack(getTrack(index));
     if (!pTrack) {
@@ -377,8 +443,8 @@ bool BrowseTableModel::setData(
                    << "Failed to resolve track"
                    << getTrackLocation(index);
         // restore previous item content
-        item->setText(index.data().toString());
-        item->setToolTip(item->text());
+        pItem->setText(index.data().toString());
+        pItem->setToolTip(pItem->text());
         return false;
     }
 
@@ -407,7 +473,7 @@ bool BrowseTableModel::setData(
         pTrack->setComment(value.toString());
         break;
     case COLUMN_GENRE:
-        pTrack->setGenre(value.toString());
+        m_pTrackCollectionManager->updateTrackGenre(pTrack.get(), value.toString());
         break;
     case COLUMN_COMPOSER:
         pTrack->setComposer(value.toString());
@@ -425,33 +491,38 @@ bool BrowseTableModel::setData(
         qWarning() << "BrowseTableModel::setData():"
                    << "No tagger column";
         // restore previous item context
-        item->setText(index.data().toString());
-        item->setToolTip(item->text());
+        pItem->setText(index.data().toString());
+        pItem->setToolTip(pItem->text());
         return false;
     }
 
-    item->setText(value.toString());
-    item->setToolTip(item->text());
+    pItem->setText(value.toString());
+    pItem->setToolTip(pItem->text());
     return true;
 }
 
-void BrowseTableModel::trackLoaded(const QString& group, TrackPointer pTrack) {
+void BrowseTableModel::trackChanged(
+        const QString& group, TrackPointer pNewTrack, TrackPointer) {
     if (group == m_previewDeckGroup) {
         for (int row = 0; row < rowCount(); ++row) {
             QModelIndex i = index(row, COLUMN_PREVIEW);
             if (i.data().toBool()) {
-                QStandardItem* item = itemFromIndex(i);
-                item->setText("0");
+                auto* pItem = itemFromIndex(i);
+                if (pItem) {
+                    pItem->setText("0");
+                }
             }
         }
-        if (pTrack) {
-            QString trackLocation = pTrack->getLocation();
+        if (pNewTrack) {
+            QString trackLocation = pNewTrack->getLocation();
             for (int row = 0; row < rowCount(); ++row) {
                 QModelIndex i = index(row, COLUMN_PREVIEW);
                 QString location = getTrackLocation(i);
                 if (location == trackLocation) {
-                    QStandardItem* item = itemFromIndex(i);
-                    item->setText("1");
+                    auto* pItem = itemFromIndex(i);
+                    if (pItem) {
+                        pItem->setText("1");
+                    }
                     break;
                 }
             }
@@ -464,10 +535,33 @@ bool BrowseTableModel::isColumnSortable(int column) const {
 }
 
 QAbstractItemDelegate* BrowseTableModel::delegateForColumn(const int i, QObject* pParent) {
-    WLibraryTableView* pTableView = qobject_cast<WLibraryTableView*>(pParent);
-    DEBUG_ASSERT(pTableView);
-    if (PlayerManager::numPreviewDecks() > 0 && i == COLUMN_PREVIEW) {
+    auto* pTableView = qobject_cast<WLibraryTableView*>(pParent);
+    VERIFY_OR_DEBUG_ASSERT(pTableView) {
+        return nullptr;
+    }
+    if (PlayerInfo::instance().numPreviewDecks() > 0 && i == COLUMN_PREVIEW) {
         return new PreviewButtonDelegate(pTableView, i);
     }
     return nullptr;
+}
+
+bool BrowseTableModel::updateTrackGenre(
+        Track* pTrack,
+        const QString& genre) const {
+    return m_pTrackCollectionManager->updateTrackGenre(pTrack, genre);
+}
+
+#if defined(__EXTRA_METADATA__)
+bool BrowseTableModel::updateTrackMood(
+        Track* pTrack,
+        const QString& mood) const {
+    return m_pTrackCollectionManager->updateTrackMood(pTrack, mood);
+}
+#endif // __EXTRA_METADATA__
+
+void BrowseTableModel::releaseBrowseThread() {
+    // The shared browse thread is stopped in the destructor
+    // if this is the last reference. All references must be reset before
+    // the library is destructed.
+    m_pBrowseThread.reset();
 }

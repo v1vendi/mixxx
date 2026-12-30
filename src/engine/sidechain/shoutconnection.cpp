@@ -1,3 +1,6 @@
+#include "engine/sidechain/shoutconnection.h"
+
+#include <QTextCodec>
 #include <QUrl>
 
 // These includes are only required by ignoreSigpipe, which is unix-only
@@ -6,23 +9,15 @@
 #include <unistd.h>
 #endif
 
-// shout.h checks for WIN32 to see if we are on Windows.
-#ifdef WIN64
-#define WIN32
-#endif
 #include <shoutidjc/shout.h>
-#ifdef WIN64
-#undef WIN32
-#endif
 
 #include "broadcast/defs_broadcast.h"
-#include "control/controlpushbutton.h"
 #include "encoder/encoder.h"
 #include "encoder/encoderbroadcastsettings.h"
 #ifdef __OPUS__
 #include "encoder/encoderopus.h"
 #endif
-#include "engine/sidechain/shoutconnection.h"
+#include "errordialoghandler.h"
 #include "mixer/playerinfo.h"
 #include "moc_shoutconnection.cpp"
 #include "preferences/usersettings.h"
@@ -30,13 +25,20 @@
 #include "track/track.h"
 #include "util/logger.h"
 
+// SHOUT_ATTR_F_DEPRECATED was first introduced in libshout-idjc 2.4.6.
+// Since libshout-idjc provides no version macro, we probe for that symbol to
+// detect the 2.4.6+ API.
+#ifdef SHOUT_ATTR_F_DEPRECATED
+#define MIXXX_USE_SHOUT_API_246
+#endif
+
 namespace {
 
-const int kConnectRetries = 30;
-const int kMaxNetworkCache = 491520;  // 10 s mp3 @ 192 kbit/s
+constexpr int kConnectRetries = 30;
+constexpr int kMaxNetworkCache = 491520; // 10 s mp3 @ 192 kbit/s
 // Shoutcast default receive buffer 1048576 and autodumpsourcetime 30 s
 // http://wiki.shoutcast.com/wiki/SHOUTcast_DNAS_Server_2
-const int kMaxShoutFailures = 3;
+constexpr int kMaxShoutFailures = 3;
 
 const mixxx::Logger kLogger("ShoutConnection");
 
@@ -54,8 +56,8 @@ ShoutConnection::ShoutConnection(BroadcastProfilePtr profile,
           m_pConfig(pConfig),
           m_pProfile(profile),
           m_encoder(nullptr),
-          m_pMasterSamplerate(new ControlProxy("[Master]", "samplerate", this)),
-          m_pBroadcastEnabled(new ControlProxy(BROADCAST_PREF_KEY, "enabled", this)),
+          m_mainSamplerate(QStringLiteral("[App]"), QStringLiteral("samplerate")),
+          m_broadcastEnabled(BROADCAST_PREF_KEY, "enabled"),
           m_custom_metadata(false),
           m_firstCall(false),
           m_format_is_mp3(false),
@@ -96,7 +98,7 @@ ShoutConnection::ShoutConnection(BroadcastProfilePtr profile,
 #ifdef SHOUT_TLS
     // Libshout defaults to SHOUT_TLS_AUTO if build with SHOUT_TLS
     // Sometimes autodetection fails, resulting into no metadata send
-    // https://bugs.launchpad.net/mixxx/+bug/1817395
+    // https://github.com/mixxxdj/mixxx/issues/9599
     if (shout_set_tls(m_pShout, SHOUT_TLS_DISABLED) != SHOUTERR_SUCCESS) {
         errorDialog(tr("Error setting tls mode:"),
                 shout_get_error(m_pShout));
@@ -105,8 +107,6 @@ ShoutConnection::ShoutConnection(BroadcastProfilePtr profile,
 }
 
 ShoutConnection::~ShoutConnection() {
-    delete m_pMasterSamplerate;
-
     if (m_pShoutMetaData) {
         shout_metadata_free(m_pShoutMetaData);
     }
@@ -140,7 +140,7 @@ bool ShoutConnection::isConnected() {
 // Only called when applying settings while broadcasting is active
 void ShoutConnection::applySettings() {
     // Do nothing if profile or Live Broadcasting is disabled
-    if (!m_pBroadcastEnabled->toBool() || !m_pProfile->getEnabled()) {
+    if (!m_broadcastEnabled.toBool() || !m_pProfile->getEnabled()) {
         return;
     }
 
@@ -317,22 +317,24 @@ void ShoutConnection::updateFromPreferences() {
         return;
     }
 
-    if (shout_set_name(m_pShout, baStreamName.constData()) != SHOUTERR_SUCCESS) {
+    if (shout_set_meta(m_pShout, SHOUT_META_NAME, baStreamName.constData()) != SHOUTERR_SUCCESS) {
         errorDialog(tr("Error setting stream name!"), shout_get_error(m_pShout));
         return;
     }
 
-    if (shout_set_description(m_pShout, baStreamDesc.constData()) != SHOUTERR_SUCCESS) {
+    if (shout_set_meta(m_pShout,
+                SHOUT_META_DESCRIPTION,
+                baStreamDesc.constData()) != SHOUTERR_SUCCESS) {
         errorDialog(tr("Error setting stream description!"), shout_get_error(m_pShout));
         return;
     }
 
-    if (shout_set_genre(m_pShout, baStreamGenre.constData()) != SHOUTERR_SUCCESS) {
+    if (shout_set_meta(m_pShout, SHOUT_META_GENRE, baStreamGenre.constData()) != SHOUTERR_SUCCESS) {
         errorDialog(tr("Error setting stream genre!"), shout_get_error(m_pShout));
         return;
     }
 
-    if (shout_set_url(m_pShout, baStreamWebsite.constData()) != SHOUTERR_SUCCESS) {
+    if (shout_set_meta(m_pShout, SHOUT_META_URL, baStreamWebsite.constData()) != SHOUTERR_SUCCESS) {
         errorDialog(tr("Error setting stream url!"), shout_get_error(m_pShout));
         return;
     }
@@ -385,7 +387,20 @@ void ShoutConnection::updateFromPreferences() {
         return;
     }
 
+#ifdef MIXXX_USE_SHOUT_API_246
+    // Note: shout_set_format() in libshout-idjc < 2.4.6 Ogg uses mime type
+    // "application/ogg" Using here usage = SHOUT_USAGE_UNKNOWN keep that
+    // unchanged
+    // TODO: verify if we can us usage = SHOUT_USAGE_AUDIO for all, using for
+    // mime type "audio/ogg" for Ogg.
+    if (shout_set_content_format(m_pShout,
+                format,
+                format == SHOUT_FORMAT_OGG ? SHOUT_USAGE_UNKNOWN
+                                           : SHOUT_USAGE_AUDIO,
+                nullptr) != SHOUTERR_SUCCESS) {
+#else
     if (shout_set_format(m_pShout, format) != SHOUTERR_SUCCESS) {
+#endif
         errorDialog(tr("Error setting stream encoding format!"), shout_get_error(m_pShout));
         return;
     }
@@ -394,23 +409,23 @@ void ShoutConnection::updateFromPreferences() {
         qWarning() << "Error: unknown bit rate:" << iBitrate;
     }
 
-    auto masterSamplerate = mixxx::audio::SampleRate::fromDouble(m_pMasterSamplerate->get());
-    VERIFY_OR_DEBUG_ASSERT(masterSamplerate.isValid()) {
-        qWarning() << "Invalid sample rate!" << masterSamplerate;
+    auto mainSamplerate = mixxx::audio::SampleRate::fromDouble(m_mainSamplerate.get());
+    VERIFY_OR_DEBUG_ASSERT(mainSamplerate.isValid()) {
+        qWarning() << "Invalid sample rate!" << mainSamplerate;
         return;
     }
 
-    if (m_format_is_ov && masterSamplerate == 96000) {
+    if (m_format_is_ov && mainSamplerate == 96000) {
         errorDialog(tr("Broadcasting at 96 kHz with Ogg Vorbis is not currently "
                        "supported. Please try a different sample rate or switch "
                        "to a different encoding."),
-                    tr("See https://bugs.launchpad.net/mixxx/+bug/686212 for more "
+                    tr("See https://github.com/mixxxdj/mixxx/issues/5701 for more "
                        "information."));
         return;
     }
 
 #ifdef __OPUS__
-    if (m_format_is_opus && masterSamplerate != EncoderOpus::getMasterSamplerate()) {
+    if (m_format_is_opus && mainSamplerate != EncoderOpus::getMainSampleRate()) {
         errorDialog(
             EncoderOpus::getInvalidSamplerateMessage(),
             tr("Unsupported sample rate")
@@ -461,7 +476,7 @@ void ShoutConnection::updateFromPreferences() {
     QString userErrorMsg;
     int ret = -1;
     if (m_encoder) {
-        ret = m_encoder->initEncoder(static_cast<int>(masterSamplerate), &userErrorMsg);
+        ret = m_encoder->initEncoder(mainSamplerate, &userErrorMsg);
     }
 
     // TODO(XXX): Use mixxx::audio::SampleRate instead of int in initEncoder
@@ -609,6 +624,12 @@ bool ShoutConnection::processConnect() {
             kLogger.warning()
                     << "processConnect() socket error."
                     << "Is socket already in use?";
+        } else if (timeout >= kConnectRetries) {
+            // Not translated, because shout_get_error() returns also English only
+            m_lastErrorStr = QStringLiteral("Connection establishment time-out");
+            kLogger.warning()
+                    << "processConnect() error:"
+                    << m_iShoutStatus << m_lastErrorStr;
         } else if (m_pProfile->getEnabled()) {
             m_lastErrorStr = shout_get_error(m_pShout);
             kLogger.warning()
@@ -687,8 +708,7 @@ int ShoutConnection::tell() {
     return -1;
 }
 // These are not used for streaming, but the interface requires them
-void ShoutConnection::seek(int pos) {
-    Q_UNUSED(pos)
+void ShoutConnection::seek(int) {
     return;
 }
 // These are not used for streaming, but the interface requires them
@@ -696,16 +716,16 @@ int ShoutConnection::filelen() {
     return 0;
 }
 
-bool ShoutConnection::writeSingle(const unsigned char* data, size_t len) {
+bool ShoutConnection::writeSingle(const unsigned char* data, std::size_t len) {
     setFunctionCode(8);
-    int ret = shout_send_raw(m_pShout, data, len);
+    ssize_t ret = shout_send_raw(m_pShout, data, len);
     if (ret == SHOUTERR_BUSY) {
         // in case of busy, frames are queued
         // try to flush queue after a short sleep
         kLogger.warning() << "writeSingle() SHOUTERR_BUSY, trying again";
         usleep(10000); // wait 10 ms until "busy" is over. TODO() tweak for an optimum.
         // if this fails, the queue is transmitted after the next regular shout_send_raw()
-        (void)shout_send_raw(m_pShout, nullptr, 0);
+        ret = shout_send_raw(m_pShout, nullptr, 0);
     } else if (ret < SHOUTERR_SUCCESS) {
         m_lastErrorStr = shout_get_error(m_pShout);
         kLogger.warning()
@@ -721,7 +741,7 @@ bool ShoutConnection::writeSingle(const unsigned char* data, size_t len) {
     return true;
 }
 
-void ShoutConnection::process(const CSAMPLE* pBuffer, const int iBufferSize) {
+void ShoutConnection::process(const CSAMPLE* pBuffer, const std::size_t bufferSize) {
     setFunctionCode(4);
     if (!m_pProfile->getEnabled()) {
         return;
@@ -740,9 +760,9 @@ void ShoutConnection::process(const CSAMPLE* pBuffer, const int iBufferSize) {
     const EncoderPointer pEncoder = m_encoder;
 
     // If we are connected, encode the samples.
-    if (iBufferSize > 0 && pEncoder) {
+    if (bufferSize > 0 && pEncoder) {
         setFunctionCode(6);
-        pEncoder->encodeBuffer(pBuffer, iBufferSize);
+        pEncoder->encodeBuffer(pBuffer, bufferSize);
         // the encoded frames are received by the write() callback.
     }
 
@@ -808,14 +828,11 @@ void ShoutConnection::updateMetaData() {
      * To conclude: Only write OGG metadata one time, i.e., if static metadata is used.
      */
 
-
-    // If we use either MP3 streaming or OGG streaming with dynamic update of
+    // If we use either MP3 streaming, AAC streaming or OGG streaming with dynamic update of
     // metadata being enabled, we want dynamic metadata changes
-    if (!m_custom_metadata && (m_format_is_mp3 || m_ogg_dynamic_update)) {
+    if (!m_custom_metadata && (m_format_is_mp3 || m_format_is_aac || m_ogg_dynamic_update)) {
         if (m_pMetaData != nullptr) {
-
             QString artist = m_pMetaData->getArtist();
-            QString title = m_pMetaData->getTitle();
 
             // shoutcast uses only "song" as field for "artist - title".
             // icecast2 supports separate fields for "artist" and "title",
@@ -828,44 +845,30 @@ void ShoutConnection::updateMetaData() {
             // Also I do not know about icecast1. To be safe, i stick to the
             // old way for those use cases.
             if (!m_format_is_mp3 && m_protocol_is_icecast2) {
-            	setFunctionCode(9);
-            	insertMetaData("artist", encodeString(artist).constData());
-            	insertMetaData("title", encodeString(title).constData());
-            } else {
-                // we are going to take the metadata format and replace all
-                // the references to $title and $artist by doing a single
-                // pass over the string
-                int replaceIndex = 0;
-
-                // Make a copy so we don't overwrite the references only
-                // once per streaming session.
-                QString metadataFinal = m_metadataFormat;
-                do {
-                    // find the next occurrence
-                    replaceIndex = metadataFinal.indexOf(
-                                      QRegExp("\\$artist|\\$title"),
-                                      replaceIndex);
-
-                    if (replaceIndex != -1) {
-                        if (metadataFinal.indexOf(
-                                          QRegExp("\\$artist"), replaceIndex)
-                                          == replaceIndex) {
-                            metadataFinal.replace(replaceIndex, 7, artist);
-                            // skip to the end of the replacement
-                            replaceIndex += artist.length();
-                        } else {
-                            metadataFinal.replace(replaceIndex, 6, title);
-                            replaceIndex += title.length();
-                        }
-                    }
-                } while (replaceIndex != -1);
-
-                QByteArray baSong = encodeString(metadataFinal);
-                setFunctionCode(10);
-                insertMetaData("song",  baSong.constData());
+                setFunctionCode(9);
+                insertMetaData("artist", encodeString(artist).constData());
             }
+
+            // Make a copy so we don't overwrite the references only
+            // once per streaming session.
+            QString metadataFinal = m_metadataFormat;
+
+            metadataFinal.replace("$artist", artist);
+            metadataFinal.replace("$title", m_pMetaData->getTitle());
+            metadataFinal.replace("$year", m_pMetaData->getYear());
+            metadataFinal.replace("$album", m_pMetaData->getAlbum());
+            metadataFinal.replace("$genre", m_pMetaData->getGenre());
+            metadataFinal.replace("$bpm", QString::number(m_pMetaData->getBpm()));
+
+            QByteArray baSong = encodeString(metadataFinal);
+            setFunctionCode(10);
+            insertMetaData("song", baSong.constData());
             setFunctionCode(11);
+#ifdef MIXXX_USE_SHOUT_API_246
+            int ret = shout_set_metadata_utf8(m_pShout, m_pShoutMetaData);
+#else
             int ret = shout_set_metadata(m_pShout, m_pShoutMetaData);
+#endif
             if (ret != SHOUTERR_SUCCESS) {
                 kLogger.warning() << "shout_set_metadata fails with error code" << ret;
             }
@@ -886,7 +889,14 @@ void ShoutConnection::updateMetaData() {
             }
 
             setFunctionCode(13);
-            shout_set_metadata(m_pShout, m_pShoutMetaData);
+#ifdef MIXXX_USE_SHOUT_API_246
+            int metaRet = shout_set_metadata_utf8(m_pShout, m_pShoutMetaData);
+#else
+            int metaRet = shout_set_metadata(m_pShout, m_pShoutMetaData);
+#endif
+            if (metaRet != SHOUTERR_SUCCESS) {
+                kLogger.warning() << "shout_set_metadata fails with error code" << metaRet;
+            }
             m_firstCall = true;
         }
     }
@@ -987,7 +997,7 @@ QSharedPointer<FIFO<CSAMPLE>> ShoutConnection::getOutputFifo() {
 }
 
 bool ShoutConnection::threadWaiting() {
-    return atomicLoadRelaxed(m_threadWaiting);
+    return m_threadWaiting.loadRelaxed();
 }
 
 void ShoutConnection::run() {
@@ -1017,10 +1027,9 @@ void ShoutConnection::run() {
 
     while(true) {
         // Stop the thread if broadcasting is turned off
-        if (!m_pProfile->getEnabled()
-                || !m_pBroadcastEnabled->toBool()
-                || getStatus() == BroadcastProfile::STATUS_FAILURE
-                || getStatus() == BroadcastProfile::STATUS_UNCONNECTED) {
+        if (!m_pProfile->getEnabled() || !m_broadcastEnabled.toBool() ||
+                getStatus() == BroadcastProfile::STATUS_FAILURE ||
+                getStatus() == BroadcastProfile::STATUS_UNCONNECTED) {
             m_threadWaiting = false;
             kLogger.debug() << "run: Connection disabled or failed. Disconnecting";
             if(processDisconnect()) {

@@ -8,28 +8,21 @@
 #include <memory>
 
 #include "audio/types.h"
+#include "control/pollingcontrolproxy.h"
 #include "engine/sidechain/enginenetworkstream.h"
 #include "preferences/usersettings.h"
+#include "soundio/portaudioenumerator.h"
 #include "soundio/sounddevice.h"
+#include "soundio/sounddeviceenumerator.h"
+#include "soundio/sounddevicenetwork.h"
+#include "soundio/sounddevicestatus.h"
 #include "soundio/soundmanagerconfig.h"
 #include "util/cmdlineargs.h"
 #include "util/types.h"
 
-class EngineMaster;
-class AudioOutput;
-class AudioInput;
-class AudioSource;
-class AudioDestination;
+class EngineMixer;
 class ControlObject;
-class ControlProxy;
-class SoundDeviceNotFound;
-
-#define MIXXX_PORTAUDIO_JACK_STRING "JACK Audio Connection Kit"
-#define MIXXX_PORTAUDIO_ALSA_STRING "ALSA"
-#define MIXXX_PORTAUDIO_OSS_STRING "OSS"
-#define MIXXX_PORTAUDIO_ASIO_STRING "ASIO"
-#define MIXXX_PORTAUDIO_DIRECTSOUND_STRING "Windows DirectSound"
-#define MIXXX_PORTAUDIO_COREAUDIO_STRING "Core Audio"
+class PipewireEnumerator;
 
 #define SOUNDMANAGER_DISCONNECTED 0
 #define SOUNDMANAGER_CONNECTING 1
@@ -39,7 +32,7 @@ class SoundDeviceNotFound;
 class SoundManager : public QObject {
     Q_OBJECT
   public:
-    SoundManager(UserSettingsPointer pConfig, EngineMaster *_master);
+    SoundManager(UserSettingsPointer pConfig, EngineMixer* pEngineMixer);
     ~SoundManager() override;
 
     // Returns a list of all devices we've enumerated that match the provided
@@ -51,12 +44,10 @@ class SoundManager : public QObject {
     // Creates a list of sound devices
     void clearAndQueryDevices();
     void queryDevices();
-    void queryDevicesPortaudio();
-    void queryDevicesMixxx();
 
     // Opens all the devices chosen by the user in the preferences dialog, and
     // establishes the proper connections between them and the mixing engine.
-    SoundDeviceError setupDevices();
+    SoundDeviceStatus setupDevices();
 
     // Playermanager will notify us when the number of decks changes.
     void setConfiguredDeckCount(int count);
@@ -64,30 +55,41 @@ class SoundManager : public QObject {
 
     SoundDevicePointer getErrorDevice() const;
     QString getErrorDeviceName() const;
-    QString getLastErrorMessage(SoundDeviceError err) const;
+    QString getLastErrorMessage(SoundDeviceStatus status) const;
 
     // Returns a list of samplerates we will attempt to support for a given API.
-    QList<unsigned int> getSampleRates(const QString& api) const;
+    QList<mixxx::audio::SampleRate> getSampleRates(const QString& api) const;
 
     // Convenience overload for SoundManager::getSampleRates(QString)
-    QList<unsigned int> getSampleRates() const;
+    QList<mixxx::audio::SampleRate> getSampleRates() const;
 
     // Get a list of host APIs supported by PortAudio.
     QList<QString> getHostAPIList() const;
+
+    /// The PortAudio index of the host API's default output device, or -1
+    /// if the API is unknown or has none.
+    int getDefaultOutputDeviceIndex(const QString& api) const;
+
     SoundManagerConfig getConfig() const;
-    SoundDeviceError setConfig(const SoundManagerConfig& config);
+    SoundDeviceStatus setConfig(const SoundManagerConfig& config);
+    // Due to a bug in in PulseAudio, we must give at least 5 seconds of cool
+    // down before performing further audio related operation. This sleep
+    // happens during the function call by default (synchronous blocking), but
+    // the caller may decide to use the async version, and must not performs any
+    // audio operation till it received the `devicesClosed` signal
+    void closeActiveConfig(bool async = false);
     void checkConfig();
 
     void onDeviceOutputCallback(const SINT iFramesPerBuffer);
 
     // Used by SoundDevices to "push" any audio from their inputs that they have
     // into the mixing engine.
+    void pushInputBuffer(const AudioInput& input, const SINT iFramesPerBuffer);
     void pushInputBuffers(const QList<AudioInputBuffer>& inputs,
                           const SINT iFramesPerBuffer);
 
-
-    void writeProcess() const;
-    void readProcess() const;
+    void writeProcess(SINT framesPerBuffer) const;
+    void readProcess(SINT framesPerBuffer) const;
 
     void registerOutput(const AudioOutput& output, AudioSource* src);
     void registerInput(const AudioInput& input, AudioDestination* dest);
@@ -107,13 +109,76 @@ class SoundManager : public QObject {
         }
     }
 
-    void processUnderflowHappened();
+    void processUnderflowHappened(SINT framesPerBuffer);
 
+    UserSettingsPointer userSettings() const {
+        return m_pConfig;
+    }
+
+    void resetUnderflowCount() {
+        m_audioLatencyOverloadCount.set(0);
+    }
+
+    void updateDeviceChannels(SoundDevicePointer pDevice);
+    bool isPipewireSelected() {
+#ifdef __PIPEWIRE__
+        return CmdlineArgs::Instance().getDeveloper() && m_pipewireEnabled;
+#else
+        return false;
+#endif
+    }
+
+    bool pipewireSkipConfig() {
+        return isPipewireSelected() &&
+                m_pConfig->getValue(
+                        ConfigKey("[App]",
+                                QStringLiteral("pipewire_patchbay_sync")),
+                        false);
+    }
+
+    CSAMPLE* getInputBuffer(const AudioInput& input) {
+        if (!m_inputBuffers.contains(input)) {
+            qWarning() << "getInputBuffer does not have" << input.getString();
+        }
+        return m_inputBuffers.value(input);
+    }
+
+    const CSAMPLE* getOutputBuffer(const AudioOutput& output) {
+        const float* buffer = m_registeredSources.value(output)->buffer(output).data();
+        if (!buffer) {
+            qWarning() << "getOutputBuffer does not have" << output.getString();
+        }
+        return buffer;
+    }
+
+    void configureInput(const AudioInput& input);
+    void unconfigureInput(const AudioInput& input);
+    void configureOutput(const AudioOutput& output);
+    void unconfigureOutput(const AudioOutput& output);
+
+    void loadConfig();
+    void invalidateConfig();
   signals:
+    void deviceAdded(SoundDevicePointer pDevice);
+    void deviceRemoved(SoundDevicePointer pDevice);
+    void deviceChannelsUpdated(SoundDevicePointer pDevice);
+    void deviceConnected(const SoundDeviceId& pDevice, const AudioPath* pPath);
+    void deviceDisconnected(const AudioPath* pPath);
+
     void devicesUpdated(); // emitted when pointers to SoundDevices go stale
     void devicesSetup(); // emitted when the sound devices have been set up
+    void devicesClosed(); // emitted when the sound devices have been closed and resources freed
     void outputRegistered(const AudioOutput& output, AudioSource* src);
     void inputRegistered(const AudioInput& input, AudioDestination* dest);
+    void configInvalidated();
+
+  private slots:
+    void completeDevicesClosing();
+
+  public slots:
+    void addDevice(SoundDevicePointer pDevice);
+    void removeDevice(SoundDevicePointer pDevice);
+    void devicesEnumerated();
 
   private:
     // Closes all the devices and empties the list of devices we have.
@@ -123,17 +188,16 @@ class SoundManager : public QObject {
     // open, this method simply runs through the list of all known soundcards
     // (from PortAudio) and attempts to close them all. Closing a soundcard that
     // isn't open is safe.
-    void closeDevices(bool sleepAfterClosing);
+    void closeDevices(bool sleepAfterClosing, bool async = false);
 
-    void setJACKName() const;
+    bool jackApiUsed() const {
+        return m_config.getAPI() == SoundManagerConfig::kAPIJack;
+    }
 
-    EngineMaster *m_pMaster;
+    EngineMixer* m_pEngineMixer;
     UserSettingsPointer m_pConfig;
-    bool m_paInitialized;
-    mixxx::audio::SampleRate m_jackSampleRate;
     QList<SoundDevicePointer> m_devices;
-    QList<unsigned int> m_samplerates;
-    QList<CSAMPLE*> m_inputBuffers;
+    QHash<AudioInput, CSAMPLE*> m_inputBuffers;
 
     SoundManagerConfig m_config;
     SoundDevicePointer m_pErrorDevice;
@@ -142,10 +206,14 @@ class SoundManager : public QObject {
     ControlObject* m_pControlObjectSoundStatusCO;
     ControlObject* m_pControlObjectVinylControlGainCO;
 
-    QSharedPointer<EngineNetworkStream> m_pNetworkStream;
-
     QAtomicInt m_underflowHappened;
     int m_underflowUpdateCount;
-    ControlProxy* m_pMasterAudioLatencyOverloadCount;
-    ControlProxy* m_pMasterAudioLatencyOverload;
+    PollingControlProxy m_audioLatencyOverloadCount;
+    PollingControlProxy m_audioLatencyOverload;
+
+    std::unique_ptr<SoundDeviceEnumerator> m_pEnumerator;
+
+    QSharedPointer<EngineNetworkStream> m_pNetworkStream;
+    QSharedPointer<SoundDeviceNetwork> m_pNetworkDevice;
+    bool m_pipewireEnabled;
 };

@@ -1,4 +1,3 @@
-#include <QMutexLocker>
 #include <QtDebug>
 
 #include "track/keys.h"
@@ -30,17 +29,21 @@ void Keys::setSubVersion(const QString& subVersion) {
     m_subVersion = subVersion;
 }
 
-bool Keys::isValid() const {
-    return m_keyMap.global_key() != mixxx::track::io::key::INVALID ||
-            m_keyMap.global_key_text().length() > 0;
-}
-
 ChromaticKey Keys::getGlobalKey() const {
     return m_keyMap.global_key();
 }
 
 QString Keys::getGlobalKeyText() const {
     return QString::fromStdString(m_keyMap.global_key_text());
+}
+
+double Keys::getGlobalTuningFrequencyHz() const {
+    return m_keyMap.global_tuning_frequency_hz();
+}
+
+void Keys::setGlobalTuningFrequencyHz(double tuningFrequencyHz) {
+    const double clamped = tuningFrequencyHz > 0.0 ? tuningFrequencyHz : 0.0;
+    m_keyMap.set_global_tuning_frequency_hz(clamped);
 }
 
 bool Keys::readByteArray(const QByteArray& byteArray) {

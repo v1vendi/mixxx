@@ -26,11 +26,12 @@
 #define SPLIT_74MIN "74 Minutes (CD)"
 #define SPLIT_80MIN "80 Minutes (CD)"
 #define SPLIT_120MIN "120 Minutes"
+#define SPLIT_NONE "No Splitting"
 
 // Byte conversions. Slightly rounded to leave enough room to add
 // closing frames by the encoder. All sizes are in bytes.
-#define SIZE_650MB Q_UINT64_C(680'000'000)
-#define SIZE_700MB Q_UINT64_C(730'000'000)
-#define SIZE_1GB Q_UINT64_C(1'070'000'000)
-#define SIZE_2GB Q_UINT64_C(2'140'000'000)
-#define SIZE_4GB Q_UINT64_C(4'280'000'000)
+#define SIZE_650MB Q_UINT64_C(680000000)
+#define SIZE_700MB Q_UINT64_C(730000000)
+#define SIZE_1GB Q_UINT64_C(1070000000)
+#define SIZE_2GB Q_UINT64_C(2140000000)
+#define SIZE_4GB Q_UINT64_C(4280000000)

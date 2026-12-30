@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QObject>
-#include "util/memory.h"
+#include <memory>
+
+#include "preferences/usersettings.h"
 
 class ControlObject;
 class ControlProxy;
@@ -13,8 +15,8 @@ class PlayerManager;
 class SamplerBank : public QObject {
     Q_OBJECT
   public:
-    SamplerBank(PlayerManager* pPlayerManager);
-    ~SamplerBank() override;
+    SamplerBank(UserSettingsPointer pConfig,
+            PlayerManager* pPlayerManager);
 
     bool saveSamplerBankToPath(const QString& samplerBankPath);
     bool loadSamplerBankFromPath(const QString& samplerBankPath);
@@ -24,6 +26,7 @@ class SamplerBank : public QObject {
     void slotLoadSamplerBank(double v);
 
   private:
+    UserSettingsPointer m_pConfig;
     PlayerManager* m_pPlayerManager;
     std::unique_ptr<ControlObject> m_pCOLoadBank;
     std::unique_ptr<ControlObject> m_pCOSaveBank;

@@ -1,87 +1,103 @@
-# This file is part of Mixxx, Digital DJ'ing software.
-# Copyright (C) 2001-2020 Mixxx Development Team
-# Distributed under the GNU General Public Licence (GPL) version 2 or any later
-# later version. See the LICENSE file for details.
-
 #[=======================================================================[.rst:
 FindSQLite3
 -----------
 
 Finds the SQLite3 library.
 
+vcpkg uses an ``unofficial-`` prefix for ports where upstream does not ship
+CMake config files. This module tries vcpkg's ``unofficial-sqlite3`` first,
+then falls back to CMake's built-in ``FindSQLite3`` module.
+
 Imported Targets
 ^^^^^^^^^^^^^^^^
 
-This module provides the following imported targets, if found:
-
-``SQLite3::SQLite3``
+``SQLite::SQLite3``
   The SQLite3 library
 
 Result Variables
 ^^^^^^^^^^^^^^^^
 
-This will define the following variables:
-
 ``SQLite3_FOUND``
   True if the system has the SQLite3 library.
 ``SQLite3_INCLUDE_DIRS``
   Include directories needed to use SQLite3.
-``SQLite3_LIBRARIES``
-  Libraries needed to link to SQLite3.
-``SQLite3_DEFINITIONS``
-  Compile definitions needed to use SQLite3.
-
-Cache Variables
-^^^^^^^^^^^^^^^
-
-The following cache variables may also be set:
-
-``SQLite3_INCLUDE_DIR``
-  The directory containing ``sqlite3.h``.
-``SQLite3_LIBRARY``
-  The path to the SQLite3 library.
+``SQLite3_VERSION``
+  The version of SQLite3 found.
 
 #]=======================================================================]
 
-find_package(PkgConfig QUIET)
-if(PkgConfig_FOUND)
-  pkg_check_modules(PC_SQLite3 QUIET sqlite3)
+# Avoid repeated processing
+if(TARGET SQLite::SQLite3)
+  set(SQLite3_FOUND TRUE)
+  return()
 endif()
 
-find_path(SQLite3_INCLUDE_DIR
-  NAMES sqlite3.h
-  PATHS ${PC_SQLite3_INCLUDE_DIRS}
-  PATH_SUFFIXES sqlite sqlite3
-  DOC "SQLite3 include directory")
-mark_as_advanced(SQLite3_INCLUDE_DIR)
+# Try vcpkg's unofficial-sqlite3 package first (CONFIG mode only)
+# vcpkg prefixes packages with "unofficial-" when upstream doesn't provide
+# CMake config files. These packages expose only a target for linking;
+# so we extract the version from sqlite3.h below.
+find_package(unofficial-sqlite3 CONFIG QUIET)
 
-find_library(SQLite3_LIBRARY
-  NAMES sqlite3
-  PATHS ${PC_SQLite3_LIBRARY_DIRS}
-  DOC "SQLite3 library"
-)
-mark_as_advanced(SQLite3_LIBRARY)
-
-include(FindPackageHandleStandardArgs)
-find_package_handle_standard_args(
-  SQLite3
-  DEFAULT_MSG
-  SQLite3_LIBRARY
-  SQLite3_INCLUDE_DIR
-)
-
-if(SQLite3_FOUND)
-  set(SQLite3_LIBRARIES "${SQLite3_LIBRARY}")
-  set(SQLite3_INCLUDE_DIRS "${SQLite3_INCLUDE_DIR}")
-  set(SQLite3_DEFINITIONS ${PC_SQLite3_CFLAGS_OTHER})
-
-  if(NOT TARGET SQLite3::SQLite3)
-    add_library(SQLite3::SQLite3 UNKNOWN IMPORTED)
-    set_target_properties(SQLite3::SQLite3
-      PROPERTIES
-        IMPORTED_LOCATION "${SQLite3_LIBRARY}"
-        INTERFACE_COMPILE_OPTIONS "${PC_SQLite3_CFLAGS_OTHER}"
-        INTERFACE_INCLUDE_DIRECTORIES "${SQLite3_INCLUDE_DIR}"
-    )
+if(TARGET unofficial::sqlite3::sqlite3)
+  # Extract the include directory from the imported target
+  get_target_property(
+    SQLite3_INCLUDE_DIR
+    unofficial::sqlite3::sqlite3
+    INTERFACE_INCLUDE_DIRECTORIES
+  )
+  if(SQLite3_INCLUDE_DIR)
+    # INTERFACE_INCLUDE_DIRECTORIES may be a list; use the first entry
+    list(GET SQLite3_INCLUDE_DIR 0 SQLite3_INCLUDE_DIR)
   endif()
+
+  # Detect version from sqlite3.h
+  if(SQLite3_INCLUDE_DIR AND EXISTS "${SQLite3_INCLUDE_DIR}/sqlite3.h")
+    file(
+      STRINGS
+      "${SQLite3_INCLUDE_DIR}/sqlite3.h"
+      _sqlite3_version_str
+      REGEX "SQLITE_VERSION[\t ]+\""
+      LIMIT_COUNT 1
+    )
+    string(REGEX MATCH "\"([^\"]+)\"" _unused "${_sqlite3_version_str}")
+    set(SQLite3_VERSION "${CMAKE_MATCH_1}")
+    unset(_sqlite3_version_str)
+  endif()
+
+  include(FindPackageHandleStandardArgs)
+  find_package_handle_standard_args(
+    SQLite3
+    REQUIRED_VARS SQLite3_INCLUDE_DIR
+    VERSION_VAR SQLite3_VERSION
+  )
+
+  if(SQLite3_FOUND AND NOT TARGET SQLite::SQLite3)
+    # Use an IMPORTED INTERFACE target instead of ALIAS so that vcpkg's
+    # vcpkg-cmake-wrapper.cmake can call set_target_properties() on it.
+    # ALIAS targets do not support set_target_properties(), which causes
+    # the Android (and potentially other) vcpkg builds to fail.
+    add_library(SQLite::SQLite3 INTERFACE IMPORTED GLOBAL)
+    target_link_libraries(
+      SQLite::SQLite3
+      INTERFACE unofficial::sqlite3::sqlite3
+    )
+    set(SQLite3_INCLUDE_DIRS "${SQLite3_INCLUDE_DIR}")
+  endif()
+
+  if(SQLite3_FOUND AND TARGET unofficial::sqlite3::sqlite3)
+    # Ensure that the actual library is linked, not just INTERFACE
+    get_target_property(
+      _sqlite3_libs
+      unofficial::sqlite3::sqlite3
+      INTERFACE_LINK_LIBRARIES
+    )
+    # _sqlite3_libs should contain the actual library, but on Android (static linked build) it may not.
+    # Force linking the real library if needed.
+    if(_sqlite3_libs)
+      target_link_libraries(SQLite::SQLite3 INTERFACE ${_sqlite3_libs})
+    endif()
+  endif()
+else()
+  # If VCPKG's unofficial-sqlite3 package is not found, fall back to CMake's built-in FindSQLite3 module
+  include("${CMAKE_ROOT}/Modules/FindSQLite3.cmake")
 endif()

@@ -15,11 +15,14 @@
   </property>
   <layout class="QVBoxLayout" name="verticalLayout_2">
    <item>
-    <layout class="QGridLayout" name="gridLayout">
+    <layout class="QGridLayout" name="gridLayout" columnstretch="0,1">
      <item row="0" column="0">
       <widget class="QLabel" name="apiLabel">
        <property name="text">
         <string>Sound API</string>
+       </property>
+       <property name="openExternalLinks">
+        <bool>true</bool>
        </property>
        <property name="buddy">
         <cstring>apiComboBox</cstring>
@@ -27,7 +30,11 @@
       </widget>
      </item>
      <item row="0" column="1">
-      <widget class="QComboBox" name="apiComboBox"/>
+      <layout class="QHBoxLayout" name="apiHBox">
+        <item>
+          <widget class="QComboBox" name="apiComboBox"/>
+        </item>
+      </layout>
      </item>
      <item row="1" column="0">
       <widget class="QLabel" name="sampleRateLabel">
@@ -40,7 +47,11 @@
       </widget>
      </item>
      <item row="1" column="1">
-      <widget class="QComboBox" name="sampleRateComboBox"/>
+      <layout class="QHBoxLayout" name="sampleRateHBox">
+        <item>
+          <widget class="QComboBox" name="sampleRateComboBox"/>
+        </item>
+      </layout>
      </item>
      <item row="2" column="0">
       <widget class="QLabel" name="audioBufferLabel">
@@ -53,7 +64,11 @@
       </widget>
      </item>
      <item row="2" column="1">
-      <widget class="QComboBox" name="audioBufferComboBox"/>
+      <layout class="QHBoxLayout" name="audioBufferHBox">
+        <item>
+          <widget class="QComboBox" name="audioBufferComboBox"/>
+        </item>
+      </layout>
      </item>
      <item row="3" column="0">
       <widget class="QLabel" name="deviceSyncLabel">
@@ -89,9 +104,6 @@
        </property>
       </widget>
      </item>
-     <item row="5" column="1">
-      <widget class="QComboBox" name="keylockComboBox"/>
-     </item>
      <item row="6" column="0">
       <widget class="QLabel" name="masteMixLabel">
        <property name="text">
@@ -100,13 +112,13 @@
       </widget>
      </item>
      <item row="6" column="1">
-      <widget class="QComboBox" name="masterMixComboBox"/>
+      <widget class="QComboBox" name="mainMixComboBox"/>
      </item>
      <item row="7" column="1">
-      <widget class="QComboBox" name="masterOutputModeComboBox"/>
+      <widget class="QComboBox" name="mainOutputModeComboBox"/>
      </item>
      <item row="7" column="0">
-      <widget class="QLabel" name="masterMonoLabel">
+      <widget class="QLabel" name="mainMonoLabel">
        <property name="text">
         <string>Main Output Mode</string>
        </property>
@@ -120,12 +132,18 @@
        <property name="text">
         <string>Microphone Monitor Mode</string>
        </property>
+       <property name="openExternalLinks">
+        <bool>true</bool>
+       </property>
       </widget>
      </item>
      <item row="9" column="0">
       <widget class="QLabel" name="latencyCompensationLabel">
        <property name="text">
         <string>Microphone Latency Compensation</string>
+       </property>
+       <property name="openExternalLinks">
+        <bool>true</bool>
        </property>
       </widget>
      </item>
@@ -146,14 +164,14 @@
       </widget>
      </item>
      <item row="11" column="0">
-      <widget class="QLabel" name="masterDelayLabel">
+      <widget class="QLabel" name="mainDelayLabel">
        <property name="text">
         <string>Main Output Delay</string>
        </property>
       </widget>
      </item>
      <item row="11" column="1">
-      <widget class="QDoubleSpinBox" name="masterDelaySpinBox">
+      <widget class="QDoubleSpinBox" name="mainDelaySpinBox">
        <property name="suffix">
         <string extracomment="milliseconds"> ms</string>
        </property>
@@ -220,6 +238,26 @@
         <string notr="true">warning goes here</string>
        </property>
       </widget>
+     </item>
+     <item row="5" column="1">
+      <layout class="QHBoxLayout" name="horizontalLayout">
+       <item>
+        <widget class="QComboBox" name="keylockComboBox"/>
+       </item>
+       <item>
+        <widget class="QCheckBox" name="keylockDualthreadedCheckBox">
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Maximum" vsizetype="Fixed">
+           <horstretch>0</horstretch>
+           <verstretch>0</verstretch>
+          </sizepolicy>
+         </property>
+         <property name="text">
+          <string>Dual-threaded Stereo</string>
+         </property>
+        </widget>
+       </item>
+      </layout>
      </item>
     </layout>
    </item>
@@ -318,8 +356,21 @@
      <property name="title">
       <string>Hints and Diagnostics</string>
      </property>
-     <layout class="QGridLayout" name="gridLayout_6">
-      <item row="0" column="0" colspan="2">
+     <layout class="QGridLayout" name="gridLayout_6" columnstretch="0,0,0,1">
+      <item row="0" column="0" colspan="4">
+       <widget class="QLabel" name="deckBusHint">
+        <property name="text">
+         <string>Deck and Bus outputs are for external mixers. They are post-fader and include effects and crossfader (for Auto DJ). For external mixing, make sure all Mixxx faders and EQ knobs are set to their default position (right- or double-click). </string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+        <property name="openExternalLinks">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="0" colspan="4">
        <widget class="QLabel" name="underflowCounterHint">
         <property name="text">
          <string>Enlarge your audio buffer if the underflow counter is increasing or you hear pops during playback.</string>
@@ -329,7 +380,7 @@
         </property>
        </widget>
       </item>
-      <item row="1" column="0" colspan="2">
+      <item row="2" column="0" colspan="4">
        <widget class="QLabel" name="audioBufferHint">
         <property name="text">
          <string>Downsize your audio buffer to improve Mixxx's responsiveness.</string>
@@ -339,7 +390,7 @@
         </property>
        </widget>
       </item>
-      <item row="3" column="0" colspan="2">
+      <item row="3" column="0" colspan="4">
        <widget class="QLabel" name="realtimeHint">
         <property name="wordWrap">
          <bool>true</bool>
@@ -349,7 +400,7 @@
         </property>
        </widget>
       </item>
-      <item row="4" column="0" colspan="2">
+      <item row="4" column="0" colspan="4">
        <widget class="QLabel" name="hardwareGuide">
         <property name="wordWrap">
          <bool>true</bool>
@@ -359,7 +410,7 @@
         </property>
        </widget>
       </item>
-      <item row="5" column="0" colspan="2">
+      <item row="5" column="0" colspan="4">
        <widget class="Line" name="line">
         <property name="orientation">
          <enum>Qt::Horizontal</enum>
@@ -400,24 +451,15 @@
         </property>
        </widget>
       </item>
+      <item row="7" column="2">
+       <widget class="QPushButton" name="btnResetBufferUnderflowCount">
+        <property name="text">
+         <string>Reset</string>
+        </property>
+       </widget>
+      </item>
      </layout>
     </widget>
-   </item>
-   <item>
-    <spacer name="verticalSpacer">
-     <property name="orientation">
-      <enum>Qt::Vertical</enum>
-     </property>
-     <property name="sizeType">
-      <enum>QSizePolicy::Expanding</enum>
-     </property>
-     <property name="sizeHint" stdset="0">
-      <size>
-       <width>20</width>
-       <height>40</height>
-      </size>
-     </property>
-    </spacer>
    </item>
   </layout>
  </widget>
@@ -428,12 +470,11 @@
   <tabstop>audioBufferComboBox</tabstop>
   <tabstop>deviceSyncComboBox</tabstop>
   <tabstop>engineClockComboBox</tabstop>
-  <tabstop>keylockComboBox</tabstop>
-  <tabstop>masterMixComboBox</tabstop>
-  <tabstop>masterOutputModeComboBox</tabstop>
+  <tabstop>mainMixComboBox</tabstop>
+  <tabstop>mainOutputModeComboBox</tabstop>
   <tabstop>micMonitorModeComboBox</tabstop>
   <tabstop>latencyCompensationSpinBox</tabstop>
-  <tabstop>masterDelaySpinBox</tabstop>
+  <tabstop>mainDelaySpinBox</tabstop>
   <tabstop>headDelaySpinBox</tabstop>
   <tabstop>boothDelaySpinBox</tabstop>
   <tabstop>queryButton</tabstop>

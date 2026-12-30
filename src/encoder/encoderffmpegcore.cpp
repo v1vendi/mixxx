@@ -46,7 +46,7 @@ EncoderFfmpegCore::EncoderFfmpegCore(EncoderCallback* pCallback, CodecID codec)
     m_lDts = 0;
     m_lPts = 0;
     m_lRecordedBytes = 0;
-
+    m_pStream = nullptr;
 }
 
 // Destructor  //call flush before any encoder gets deleted
@@ -70,7 +70,7 @@ EncoderFfmpegCore::~EncoderFfmpegCore() {
 
 
     if (m_pStream != NULL) {
-        avcodec_close(m_pStream->codec);
+        avcodec_free_context(&m_pStream->codec);
     }
 
     if (m_pEncodeFormatCtx != NULL) {
@@ -99,7 +99,7 @@ int EncoderFfmpegCore::getSerial() {
     return l_iSerial;
 }
 
-void EncoderFfmpegCore::encodeBuffer(const CSAMPLE *samples, const int size) {
+void EncoderFfmpegCore::encodeBuffer(const CSAMPLE* samples, const std::size_t bufferSize) {
     unsigned char *l_strBuffer = NULL;
     int l_iBufferLen = 0;
     //int l_iAudioCpyLen = m_iAudioInputFrameSize *
@@ -184,26 +184,20 @@ void EncoderFfmpegCore::encodeBuffer(const CSAMPLE *samples, const int size) {
     free(l_fNormalizedSamples);
 }
 
-// Originally called from enginebroadcast.cpp to update metadata information
-// when streaming, however, this causes pops
-//
-// Currently this method is used before init() once to save artist, title and album
-//
-void EncoderFfmpegCore::updateMetaData(const QString& artist, const QString& title, const QString& album) {
-    qDebug() << "ffmpegencodercore: UpdateMetadata: !" << artist << " - " << title <<
-             " - " << album;
-    m_strMetaDataTitle = title;
-    m_strMetaDataArtist = artist;
-    m_strMetaDataAlbum = album;
+void EncoderFfmpegCore::updateMetaData(const QString&,
+        const QString&,
+        const QString&,
+        std::chrono::seconds) {
 }
 
-int EncoderFfmpegCore::initEncoder(int samplerate, QString* pUserErrorMessage) {
+int EncoderFfmpegCore::initEncoder(
+        mixxx::audio::SampleRate sampleRate, QString* pUserErrorMessage) {
 #ifndef avformat_alloc_output_context2
     qDebug() << "EncoderFfmpegCore::initEncoder: Old Style initialization";
     m_pEncodeFormatCtx = avformat_alloc_context();
 #endif
 
-    m_lSampleRate = samplerate;
+    m_lSampleRate = sampleRate;
     QString codecString;
 
 #if LIBAVCODEC_VERSION_INT > 3544932
@@ -431,8 +425,8 @@ int EncoderFfmpegCore::writeAudioFrame(AVFormatContext *formatctx,
 
 
 void EncoderFfmpegCore::closeAudio(AVStream *stream) {
-    avcodec_close(stream->codec);
-    av_free(m_pSamples);
+    avcodec_free_context(&stream->codec);
+    av_freep(&m_pSamples);
 }
 
 int EncoderFfmpegCore::openAudio(AVCodec *codec, AVStream *stream) {
@@ -450,11 +444,7 @@ int EncoderFfmpegCore::openAudio(AVCodec *codec, AVStream *stream) {
         return -1;
     }
 
-#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(57, 89, 100)
     if (l_SCodecCtx->codec->capabilities & AV_CODEC_CAP_VARIABLE_FRAME_SIZE) {
-#else
-    if (l_SCodecCtx->codec->capabilities & CODEC_CAP_VARIABLE_FRAME_SIZE) {
-#endif
         m_iAudioInputFrameSize = 10000;
     } else {
         m_iAudioInputFrameSize = l_SCodecCtx->frame_size;
@@ -531,11 +521,7 @@ AVStream *EncoderFfmpegCore::addStream(AVFormatContext *formatctx,
 
     // Some formats want stream headers to be separate.
     if (formatctx->oformat->flags & AVFMT_GLOBALHEADER) {
-#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(57, 89, 100)
         l_SCodecCtx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-#else
-        l_SCodecCtx->flags |= CODEC_FLAG_GLOBAL_HEADER;
-#endif
     }
 
     return l_SStream;

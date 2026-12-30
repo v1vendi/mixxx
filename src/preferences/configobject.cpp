@@ -17,18 +17,36 @@ const QString kTempFilenameExtension = QStringLiteral(".tmp");
 const QString kCMakeCacheFile = QStringLiteral("CMakeCache.txt");
 const QLatin1String kSourceDirLine = QLatin1String("mixxx_SOURCE_DIR:STATIC=");
 
-QString computeResourcePath() {
+QString computeResourcePathImpl() {
     // Try to read in the resource directory from the command line
     QString qResourcePath = CmdlineArgs::Instance().getResourcePath();
 
     if (qResourcePath.isEmpty()) {
+#ifdef __EMSCRIPTEN__
+        // When targeting Emscripten/WebAssembly, we have a virtual file system
+        // that is populated by our preloaded resources located at /res. See
+        // also https://emscripten.org/docs/porting/files/packaging_files.html
+        qResourcePath = "/res";
+#else
         QDir mixxxDir = QCoreApplication::applicationDirPath();
+
         // We used to support using the mixxx.cfg's [Config],Path setting but
         // this causes issues if you try and use two different versions of Mixxx
         // on the same computer.
-        auto cmakecache = QFile(mixxxDir.filePath(kCMakeCacheFile));
+
+        QDir potentialBuildDir = mixxxDir;
+#ifdef __APPLE__
+        if (potentialBuildDir.absolutePath().endsWith(".app/Contents/MacOS")) {
+            // We are in an app bundle (built with `-DMACOS_BUNDLE=ON`).
+            // If we are in a development build directory, we need to search three directories up.
+            potentialBuildDir.cd("../../..");
+        }
+#endif
+
+        // Check if there's a `CMakeCache.txt`, if so we are in a development build directory.
+        auto cmakecache = QFile(potentialBuildDir.filePath(kCMakeCacheFile));
         if (cmakecache.open(QFile::ReadOnly | QFile::Text)) {
-            // We are running form a build dir (CMAKE_CURRENT_BINARY_DIR),
+            // We are running from a build dir (CMAKE_CURRENT_BINARY_DIR),
             // Look up the source path from CMakeCache.txt (mixxx_SOURCE_DIR)
             QTextStream in(&cmakecache);
             QString line = in.readLine();
@@ -39,10 +57,16 @@ QString computeResourcePath() {
                 }
                 line = in.readLine();
             }
-            DEBUG_ASSERT(QDir(qResourcePath).exists());
+            if (!QDir(qResourcePath).exists()) {
+                reportCriticalErrorAndQuit(
+                        "Resource path listed in " + kCMakeCacheFile +
+                        " does not exist. Did you move the build directory? "
+                        "Hint: Set an alternative resource path with "
+                        "'--resource-path <path>'.");
+            }
         }
-#if defined(__UNIX__)
-        else if (mixxxDir.cdUp() && mixxxDir.cd(QStringLiteral("share/mixxx"))) {
+#if defined(__UNIX__) && !defined(__ANDROID__)
+        else if (mixxxDir.cd(QStringLiteral("../share/mixxx"))) {
             qResourcePath = mixxxDir.absolutePath();
         }
 #elif defined(__WINDOWS__)
@@ -51,20 +75,35 @@ QString computeResourcePath() {
         else {
             qResourcePath = QCoreApplication::applicationDirPath();
         }
-#elif defined(__APPLE__)
-        else if (mixxxDir.cdUp() && mixxxDir.cd("Resources")) {
+#elif defined(__ANDROID__)
+        // On Android, use the QRC.
+        else {
+            qResourcePath = "assets:/";
+        }
+#elif defined(Q_OS_IOS)
+        // On iOS the bundle contains the resources directly.
+        else {
+            qResourcePath = QCoreApplication::applicationDirPath();
+        }
+#elif defined(Q_OS_MACOS)
+        else if (mixxxDir.cd("../Resources")) {
             // Release configuration
             qResourcePath = mixxxDir.absolutePath();
         } else {
             // TODO(rryan): What should we do here?
         }
 #endif
+#endif // !defined(__EMSCRIPTEN__)
     } else {
-        //qDebug() << "Setting qResourcePath from location in resourcePath commandline arg:" << qResourcePath;
+        // qDebug() << "Setting qResourcePath from location in resourcePath
+        // commandline arg:" << qResourcePath;
     }
 
     if (qResourcePath.isEmpty()) {
-        reportCriticalErrorAndQuit("qConfigPath is empty, this can not be so -- did our developer forget to define one of __UNIX__, __WINDOWS__, __APPLE__??");
+        reportCriticalErrorAndQuit(
+                "qResourcePath is empty, this should not happen -- did our "
+                "developers forget to define __UNIX__, __WINDOWS__ or "
+                "__APPLE__??");
     }
 
     // If the directory does not end with a "/", add one
@@ -84,7 +123,7 @@ QString computeSettingsPath(const QString& configFilename) {
     return QString();
 }
 
-}  // namespace
+} // namespace
 // static
 ConfigKey ConfigKey::parseCommaSeparated(const QString& key) {
     int comma = key.indexOf(",");
@@ -93,11 +132,11 @@ ConfigKey ConfigKey::parseCommaSeparated(const QString& key) {
 }
 
 ConfigValue::ConfigValue(int iValue)
-    : value(QString::number(iValue)) {
+        : value(QString::number(iValue)) {
 }
 
 ConfigValue::ConfigValue(double dValue)
-    : value(QString::number(dValue)) {
+        : value(QString::number(dValue)) {
 }
 
 ConfigValueKbd::ConfigValueKbd(const QKeySequence& keys)
@@ -105,58 +144,70 @@ ConfigValueKbd::ConfigValueKbd(const QKeySequence& keys)
     QTextStream(&value) << m_keys.toString();
 }
 
-template <class ValueType> ConfigObject<ValueType>::ConfigObject(const QString& file)
-        : m_resourcePath(computeResourcePath()),
-          m_settingsPath(computeSettingsPath(file)) {
+template<class ValueType>
+ConfigObject<ValueType>::ConfigObject(const QString& file)
+        : ConfigObject(file, computeResourcePathImpl(), computeSettingsPath(file)) {
     reopen(file);
 }
 
-template <class ValueType> ConfigObject<ValueType>::~ConfigObject() {
+template<class ValueType>
+ConfigObject<ValueType>::ConfigObject(
+        const QString& file,
+        const QString& resourcePath,
+        const QString& settingsPath)
+        : m_resourcePath(resourcePath),
+          m_settingsPath(settingsPath) {
+    reopen(file);
 }
 
-template <class ValueType>
+template<class ValueType>
+ConfigObject<ValueType>::~ConfigObject() {
+}
+
+template<class ValueType>
 void ConfigObject<ValueType>::set(const ConfigKey& k, const ValueType& v) {
     QWriteLocker lock(&m_valuesLock);
     m_values.insert(k, v);
 }
 
-template <class ValueType>
+template<class ValueType>
 ValueType ConfigObject<ValueType>::get(const ConfigKey& k) const {
     QReadLocker lock(&m_valuesLock);
     return m_values.value(k);
 }
 
-template <class ValueType>
+template<class ValueType>
 bool ConfigObject<ValueType>::exists(const ConfigKey& k) const {
     QReadLocker lock(&m_valuesLock);
     return m_values.contains(k);
 }
 
-template <class ValueType>
+template<class ValueType>
 bool ConfigObject<ValueType>::remove(const ConfigKey& k) {
     QWriteLocker lock(&m_valuesLock);
     return m_values.remove(k) > 0;
 }
 
-template <class ValueType>
+template<class ValueType>
 QString ConfigObject<ValueType>::getValueString(const ConfigKey& k) const {
     ValueType v = get(k);
     return v.value;
 }
 
-template <class ValueType> bool ConfigObject<ValueType>::parse() {
+template<class ValueType>
+bool ConfigObject<ValueType>::parse() {
     // Open file for reading
     QFile configfile(m_filename);
     if (m_filename.length() < 1 || !configfile.open(QIODevice::ReadOnly)) {
         qDebug() << "ConfigObject: Could not read" << m_filename;
         return false;
     } else {
-        //qDebug() << "ConfigObject: Parse" << m_filename;
-        // Parse the file
+        // qDebug() << "ConfigObject: Parse" << m_filename;
+        //  Parse the file
         int group = 0;
         QString groupStr, line;
         QTextStream text(&configfile);
-        text.setCodec("UTF-8");
+        DEBUG_ASSERT(text.encoding() == QStringConverter::Utf8);
 
         while (!text.atEnd()) {
             line = text.readLine().trimmed();
@@ -164,13 +215,13 @@ template <class ValueType> bool ConfigObject<ValueType>::parse() {
                 if (line.startsWith("[") && line.endsWith("]")) {
                     group++;
                     groupStr = line;
-                    //qDebug() << "Group :" << groupStr;
+                    // qDebug() << "Group :" << groupStr;
                 } else if (group > 0) {
                     QString key;
                     QTextStream(&line) >> key;
                     QString val = line.right(line.length() - key.length()); // finds the value string
                     val = val.trimmed();
-                    //qDebug() << "control:" << key << "value:" << val;
+                    // qDebug() << "control:" << key << "value:" << val;
                     ConfigKey k(groupStr, key);
                     ValueType m(val);
                     set(k, m);
@@ -182,7 +233,8 @@ template <class ValueType> bool ConfigObject<ValueType>::parse() {
     return true;
 }
 
-template <class ValueType> void ConfigObject<ValueType>::reopen(const QString& file) {
+template<class ValueType>
+void ConfigObject<ValueType>::reopen(const QString& file) {
     m_filename = file;
     if (!m_filename.isEmpty()) {
         parse();
@@ -203,7 +255,8 @@ bool ConfigObject<ValueType>::save() {
         return false;
     }
     QTextStream stream(&tmpFile);
-    stream.setCodec("UTF-8");
+    // UTF-8 is the default in Qt6.
+    DEBUG_ASSERT(stream.encoding() == QStringConverter::Utf8);
 
     QString group = "";
 
@@ -212,7 +265,8 @@ bool ConfigObject<ValueType>::save() {
     // a minimum length as an additional safety check.
     qint64 minLength = 0;
     for (auto i = m_values.constBegin(); i != m_values.constEnd(); ++i) {
-        //qDebug() << "group:" << it.key().group << "item" << it.key().item << "val" << it.value()->value;
+        // qDebug() << "group:" << it.key().group << "item" << it.key().item <<
+        // "val" << it.value()->value;
         if (i.key().group != group) {
             group = i.key().group;
             stream << "\n"
@@ -232,7 +286,7 @@ bool ConfigObject<ValueType>::save() {
 
     tmpFile.close();
     if (tmpFile.error() !=
-            QFile::NoError) { //could be better... should actually say what the error was..
+            QFile::NoError) { // could be better... should actually say what the error was..
         qWarning().nospace() << "Error while writing configuration file: "
                              << tmpFile.fileName() << ": " << tmpFile.errorString();
         return false;
@@ -278,7 +332,8 @@ QList<ConfigKey> ConfigObject<ValueType>::getKeysWithGroup(const QString& group)
     return filteredList;
 }
 
-template <class ValueType> ConfigObject<ValueType>::ConfigObject(const QDomNode& node) {
+template<class ValueType>
+ConfigObject<ValueType>::ConfigObject(const QDomNode& node) {
     if (!node.isNull() && node.isElement()) {
         QDomNode ctrl = node.firstChild();
 
@@ -295,7 +350,7 @@ template <class ValueType> ConfigObject<ValueType>::ConfigObject(const QDomNode&
     }
 }
 
-template <class ValueType>
+template<class ValueType>
 QMultiHash<ValueType, ConfigKey> ConfigObject<ValueType>::transpose() const {
     QReadLocker lock(&m_valuesLock);
 
@@ -309,27 +364,38 @@ QMultiHash<ValueType, ConfigKey> ConfigObject<ValueType>::transpose() const {
 template class ConfigObject<ConfigValue>;
 template class ConfigObject<ConfigValueKbd>;
 
-template <> template <>
+template<>
+template<>
 void ConfigObject<ConfigValue>::setValue(
         const ConfigKey& key, const QString& value) {
     set(key, ConfigValue(value));
 }
 
-template <> template <>
+template<>
+template<>
 void ConfigObject<ConfigValue>::setValue(
         const ConfigKey& key, const bool& value) {
     set(key, value ? ConfigValue("1") : ConfigValue("0"));
 }
 
-template <> template <>
+template<>
+template<>
 void ConfigObject<ConfigValue>::setValue(
         const ConfigKey& key, const int& value) {
     set(key, ConfigValue(QString::number(value)));
 }
 
-template <> template <>
+template<>
+template<>
 void ConfigObject<ConfigValue>::setValue(
         const ConfigKey& key, const double& value) {
+    set(key, ConfigValue(QString::number(value)));
+}
+
+template<>
+template<>
+void ConfigObject<ConfigValue>::setValue(
+        const ConfigKey& key, const unsigned int& value) {
     set(key, ConfigValue(QString::number(value)));
 }
 
@@ -351,7 +417,8 @@ void ConfigObject<ConfigValue>::setValue(
     set(key, ConfigValue(mixxx::RgbColor::toQString(value)));
 }
 
-template <> template <>
+template<>
+template<>
 bool ConfigObject<ConfigValue>::getValue(
         const ConfigKey& key, const bool& default_value) const {
     const ConfigValue value = get(key);
@@ -363,7 +430,8 @@ bool ConfigObject<ConfigValue>::getValue(
     return ok ? result != 0 : default_value;
 }
 
-template <> template <>
+template<>
+template<>
 int ConfigObject<ConfigValue>::getValue(
         const ConfigKey& key, const int& default_value) const {
     const ConfigValue value = get(key);
@@ -375,7 +443,8 @@ int ConfigObject<ConfigValue>::getValue(
     return ok ? result : default_value;
 }
 
-template <> template <>
+template<>
+template<>
 double ConfigObject<ConfigValue>::getValue(
         const ConfigKey& key, const double& default_value) const {
     const ConfigValue value = get(key);
@@ -384,6 +453,19 @@ double ConfigObject<ConfigValue>::getValue(
     }
     bool ok;
     auto result = value.value.toDouble(&ok);
+    return ok ? result : default_value;
+}
+
+template<>
+template<>
+unsigned int ConfigObject<ConfigValue>::getValue(
+        const ConfigKey& key, const unsigned int& default_value) const {
+    const ConfigValue value = get(key);
+    if (value.isNull()) {
+        return default_value;
+    }
+    bool ok;
+    auto result = value.value.toUInt(&ok);
     return ok ? result : default_value;
 }
 
@@ -422,7 +504,7 @@ mixxx::RgbColor ConfigObject<ConfigValue>::getValue(const ConfigKey& key) const 
 }
 
 // For string literal default
-template <>
+template<>
 QString ConfigObject<ConfigValue>::getValue(
         const ConfigKey& key, const char* default_value) const {
     const ConfigValue value = get(key);
@@ -432,7 +514,7 @@ QString ConfigObject<ConfigValue>::getValue(
     return value.value;
 }
 
-template <>
+template<>
 QString ConfigObject<ConfigValueKbd>::getValue(
         const ConfigKey& key, const char* default_value) const {
     const ConfigValueKbd value = get(key);
@@ -442,7 +524,8 @@ QString ConfigObject<ConfigValueKbd>::getValue(
     return value.value;
 }
 
-template <> template <>
+template<>
+template<>
 QString ConfigObject<ConfigValue>::getValue(
         const ConfigKey& key, const QString& default_value) const {
     const ConfigValue value = get(key);
@@ -452,7 +535,8 @@ QString ConfigObject<ConfigValue>::getValue(
     return value.value;
 }
 
-template <> template <>
+template<>
+template<>
 QString ConfigObject<ConfigValueKbd>::getValue(
         const ConfigKey& key, const QString& default_value) const {
     const ConfigValueKbd value = get(key);
@@ -460,4 +544,14 @@ QString ConfigObject<ConfigValueKbd>::getValue(
         return default_value;
     }
     return value.value;
+}
+
+template<>
+QString ConfigObject<ConfigValue>::computeResourcePath() {
+    return computeResourcePathImpl();
+}
+
+template<>
+QString ConfigObject<ConfigValueKbd>::computeResourcePath() {
+    return computeResourcePathImpl();
 }

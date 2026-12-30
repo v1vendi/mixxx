@@ -1,13 +1,10 @@
 #include "network/jsonwebtask.h"
 
-#include <QMetaMethod>
 #include <QMimeDatabase>
 #include <QNetworkRequest>
-#include <QTimerEvent>
 #include <mutex> // std::once_flag
 
 #include "moc_jsonwebtask.cpp"
-#include "util/counter.h"
 #include "util/logger.h"
 #include "util/thread_affinity.h"
 
@@ -212,8 +209,7 @@ QNetworkReply* JsonWebTask::sendNetworkRequest(
 
 QNetworkReply* JsonWebTask::doStartNetworkRequest(
         QNetworkAccessManager* networkAccessManager,
-        int parentTimeoutMillis) {
-    Q_UNUSED(parentTimeoutMillis);
+        int) {
     DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
     DEBUG_ASSERT(networkAccessManager);
 

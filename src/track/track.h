@@ -1,20 +1,27 @@
 #pragma once
 
 #include <QList>
-#include <QMutex>
 #include <QMutexLocker>
 #include <QObject>
+#include <QRecursiveMutex>
+#include <QStack>
 #include <QUrl>
+#include <memory>
 
 #include "audio/streaminfo.h"
 #include "sources/metadatasource.h"
 #include "track/beats.h"
 #include "track/cue.h"
 #include "track/cueinfoimporter.h"
+#ifdef __STEM__
+#include "track/steminfo.h"
+#include "track/steminfoimporter.h"
+#endif
 #include "track/track_decl.h"
 #include "track/trackrecord.h"
+#include "util/color/predefinedcolorpalettes.h"
 #include "util/fileaccess.h"
-#include "util/memory.h"
+#include "util/performancetimer.h"
 #include "waveform/waveform.h"
 
 class Track : public QObject {
@@ -47,36 +54,41 @@ class Track : public QObject {
             const QString& filePath,
             TrackId trackId);
 
-    Q_PROPERTY(QString artist READ getArtist WRITE setArtist)
-    Q_PROPERTY(QString title READ getTitle WRITE setTitle)
-    Q_PROPERTY(QString album READ getAlbum WRITE setAlbum)
-    Q_PROPERTY(QString albumArtist READ getAlbumArtist WRITE setAlbumArtist)
-    Q_PROPERTY(QString genre READ getGenre WRITE setGenre)
-    Q_PROPERTY(QString composer READ getComposer WRITE setComposer)
-    Q_PROPERTY(QString grouping READ getGrouping WRITE setGrouping)
-    Q_PROPERTY(QString year READ getYear WRITE setYear)
-    Q_PROPERTY(QString track_number READ getTrackNumber WRITE setTrackNumber)
-    Q_PROPERTY(QString track_total READ getTrackTotal WRITE setTrackTotal)
-    Q_PROPERTY(int times_played READ getTimesPlayed)
-    Q_PROPERTY(QString comment READ getComment WRITE setComment)
-    Q_PROPERTY(double bpm READ getBpm)
-    Q_PROPERTY(QString bpmFormatted READ getBpmText STORED false)
-    Q_PROPERTY(QString key READ getKeyText WRITE setKeyText)
-    Q_PROPERTY(double duration READ getDuration)
-    Q_PROPERTY(QString durationFormatted READ getDurationTextSeconds STORED false)
-    Q_PROPERTY(QString durationFormattedCentiseconds READ getDurationTextCentiseconds STORED false)
-    Q_PROPERTY(QString durationFormattedMilliseconds READ getDurationTextMilliseconds STORED false)
-    Q_PROPERTY(QString info READ getInfo STORED false)
-    Q_PROPERTY(QString titleInfo READ getTitleInfo STORED false)
+    Q_PROPERTY(QString artist READ getArtist WRITE setArtist NOTIFY artistChanged)
+    Q_PROPERTY(QString title READ getTitle WRITE setTitle NOTIFY titleChanged)
+    Q_PROPERTY(QString album READ getAlbum WRITE setAlbum NOTIFY albumChanged)
+    Q_PROPERTY(QString albumArtist READ getAlbumArtist WRITE setAlbumArtist
+                    NOTIFY albumArtistChanged)
+    Q_PROPERTY(QString genre READ getGenre STORED false NOTIFY genreChanged)
+#if defined(__EXTRA_METADATA__)
+    Q_PROPERTY(QString mood READ getMood STORED false NOTIFY moodChanged)
+#endif // __EXTRA_METADATA__
+    Q_PROPERTY(QString composer READ getComposer WRITE setComposer NOTIFY composerChanged)
+    Q_PROPERTY(QString grouping READ getGrouping WRITE setGrouping NOTIFY groupingChanged)
+    Q_PROPERTY(QString year READ getYear WRITE setYear NOTIFY yearChanged)
+    Q_PROPERTY(QString trackNumber READ getTrackNumber WRITE setTrackNumber
+                    NOTIFY trackNumberChanged)
+    Q_PROPERTY(QString trackTotal READ getTrackTotal WRITE setTrackTotal NOTIFY trackTotalChanged)
+    Q_PROPERTY(int timesPlayed READ getTimesPlayed NOTIFY timesPlayedChanged)
+    Q_PROPERTY(QString comment READ getComment WRITE setComment NOTIFY commentChanged)
+    Q_PROPERTY(double bpm READ getBpm NOTIFY bpmChanged)
+    Q_PROPERTY(QString bpmText READ getBpmText STORED false NOTIFY bpmChanged)
+    Q_PROPERTY(QString keyText READ getKeyText WRITE setKeyText NOTIFY keyChanged)
+    Q_PROPERTY(double duration READ getDuration NOTIFY durationChanged)
+    Q_PROPERTY(QString durationTextSeconds READ getDurationTextSeconds
+                    STORED false NOTIFY durationChanged)
+    Q_PROPERTY(QString durationTextCentiseconds READ getDurationTextCentiseconds
+                    STORED false NOTIFY durationChanged)
+    Q_PROPERTY(QString durationTextMilliseconds READ getDurationTextMilliseconds
+                    STORED false NOTIFY durationChanged)
+    Q_PROPERTY(QString info READ getInfo STORED false NOTIFY infoChanged)
+    Q_PROPERTY(QString titleInfo READ getTitleInfo STORED false NOTIFY infoChanged)
+    Q_PROPERTY(QDateTime sourceSynchronizedAt READ getSourceSynchronizedAt STORED false)
 
-    mixxx::FileAccess getFileAccess() const {
-        // Copying QFileInfo is thread-safe due to implicit sharing,
-        // i.e. no locking needed.
-        return m_fileAccess;
-    }
     mixxx::FileInfo getFileInfo() const {
-        // Copying QFileInfo is thread-safe due to implicit sharing,
+        // Copying mixxx::FileInfo based on QFileInfo is thread-safe due to implicit sharing,
         // i.e. no locking needed.
+        static_assert(mixxx::FileInfo::isQFileInfo());
         return m_fileAccess.info();
     }
 
@@ -84,24 +96,37 @@ class Track : public QObject {
 
     // Returns absolute path to the file, including the filename.
     QString getLocation() const {
-        return m_fileAccess.info().location();
+        const auto fileInfo = getFileInfo();
+        if (!fileInfo.hasLocation()) {
+            return {};
+        }
+        return fileInfo.location();
     }
 
-    // File/format type
-    void setType(const QString&);
+    // Returns absolute path to the file, including the filename.
+    QString getDirectory() const {
+        const auto fileInfo = getFileInfo();
+        if (!fileInfo.hasLocation()) {
+            return {};
+        }
+        return fileInfo.locationPath();
+    }
+
+    /// Set the file type
+    ///
+    /// Returns the old type to allow the caller to report if it has changed.
+    QString setType(const QString& newType);
+
+    /// Get the file type
     QString getType() const;
 
     // Get number of channels
-    int getChannels() const;
+    mixxx::audio::ChannelCount getChannels() const;
 
-    // Get sample rate
     mixxx::audio::SampleRate getSampleRate() const;
 
-    // Sets the bitrate
     void setBitrate(int);
-    // Returns the bitrate
     int getBitrate() const;
-    // Returns the bitrate as a string
     QString getBitrateText() const;
 
     void setDuration(mixxx::Duration duration);
@@ -124,11 +149,12 @@ class Track : public QObject {
     }
 
     // Sets the BPM if not locked.
-    bool trySetBpm(double bpm);
+    bool trySetBpm(double bpmValue) {
+        return trySetBpm(mixxx::Bpm(bpmValue));
+    }
+    bool trySetBpm(mixxx::Bpm bpm);
 
-    // Returns BPM
     double getBpm() const;
-    // Returns BPM as a string
     QString getBpmText() const {
         return mixxx::Bpm::displayValueText(getBpm());
     }
@@ -138,66 +164,95 @@ class Track : public QObject {
     void setBpmLocked(bool bpmLocked);
     bool isBpmLocked() const;
 
-    // Set ReplayGain
     void setReplayGain(const mixxx::ReplayGain&);
+    // Adjust ReplayGain by multiplying the given gain amount.
+    void adjustReplayGainFromPregain(double gain, const QString& requestingPlayerGroup);
     // Returns ReplayGain
     mixxx::ReplayGain getReplayGain() const;
 
-    // Indicates if the metadata has been parsed from file tags.
-    bool isMetadataSynchronized() const;
-    // Only used by a free function in TrackDAO!
-    void setMetadataSynchronized(bool metadataSynchronized);
+    /// Checks if the internal metadata is in-sync with the
+    /// metadata stored in file tags.
+    bool checkSourceSynchronized() const;
+
+    // The date/time of the last import or export of metadata
+    void setSourceSynchronizedAt(const QDateTime& sourceSynchronizedAt);
+    void resetSourceSynchronizedAt() {
+        setSourceSynchronizedAt(QDateTime{});
+    }
+    QDateTime getSourceSynchronizedAt() const;
 
     void setDateAdded(const QDateTime& dateAdded);
     QDateTime getDateAdded() const;
 
-    // Getter/Setter methods for metadata
-    // Return title
     QString getTitle() const;
-    // Set title
     void setTitle(const QString&);
-    // Return artist
     QString getArtist() const;
-    // Set artist
     void setArtist(const QString&);
-    // Return album
     QString getAlbum() const;
-    // Set album
     void setAlbum(const QString&);
-    // Return album artist
     QString getAlbumArtist() const;
-    // Set album artist
     void setAlbumArtist(const QString&);
-    // Return Year
+
+    // Returns the content of the year library column.
+    // This was original only the four digit (gregorian) calendar year of the release date
+    // but allows to store any user string. Now it is alternatively used as
+    // recording date/time in the ISO 8601 yyyy-MM-ddTHH:mm:ss format tunkated at any point,
+    // following the TDRC ID3v2.4 frame or if not exists, TYER + TDAT.
     QString getYear() const;
-    // Set year
     void setYear(const QString&);
-    // Return genre
-    QString getGenre() const;
-    // Set genre
-    void setGenre(const QString&);
     // Returns the track color
     mixxx::RgbColor::optional_t getColor() const;
-    // Sets the track color
     void setColor(const mixxx::RgbColor::optional_t&);
-    // Returns the user comment
     QString getComment() const;
-    // Sets the user commnet
     void setComment(const QString&);
-    // Return composer
+    void clearComment() {
+        setComment(QString());
+    }
     QString getComposer() const;
-    // Set composer
     void setComposer(const QString&);
-    // Return grouping
     QString getGrouping() const;
-    // Set grouping
     void setGrouping(const QString&);
+
     // Return track number/total
     QString getTrackNumber() const;
     QString getTrackTotal() const;
     // Set track number/total
     void setTrackNumber(const QString&);
     void setTrackTotal(const QString&);
+
+    /// Return the genre as text
+    QString getGenre() const;
+
+    /// Update the genre text.
+    ///
+    /// Returns true if track metadata has been updated and false
+    /// otherwise.
+    ///
+    /// TODO: Update the corresponding custom tags by splitting
+    /// the text according to the given tag mapping configuration.
+    /// All existing custom genre tags with their associated score
+    /// will be replaced.
+    bool updateGenre(
+            /*TODO: const mixxx::TaggingConfig& config,*/
+            const QString& genre);
+
+#if defined(__EXTRA_METADATA__)
+    /// Return the mood as text
+    QString getMood() const;
+
+    /// Update the mood text.
+    ///
+    /// Returns true if track metadata has been updated and false
+    /// otherwise.
+    ///
+    /// TODO: Update the corresponding custom tags by splitting
+    /// the text according to the given tag mapping configuration.
+    /// All existing custom mood tags with their associated score
+    /// will be replaced.
+    bool updateMood(
+            /*TODO: const mixxx::TaggingConfig& config,*/
+            const QString& mood);
+#endif // __EXTRA_METADATA__
 
     PlayCounter getPlayCounter() const;
     void setPlayCounter(const PlayCounter& playCounter);
@@ -206,6 +261,8 @@ class Track : public QObject {
     }
     // Sets played status and increments or decrements the play count
     void updatePlayCounter(bool bPlayed = true);
+    // Sets played status but leaves play count untouched
+    void updatePlayedStatusKeepPlayCount(bool bPlayed);
 
     // Only required for the times_played property
     int getTimesPlayed() const {
@@ -216,18 +273,13 @@ class Track : public QObject {
         return getPlayCounter().getLastPlayedAt();
     }
 
-    // Returns rating
     int getRating() const;
-    // Sets rating
     void setRating(int);
-    /// Resets the rating
     void resetRating() {
         setRating(mixxx::TrackRecord::kNoRating);
     }
 
-    // Get URL for track
     QString getURL() const;
-    // Set URL for track
     void setURL(const QString& url);
 
     /// Separator between artist and title string that is
@@ -242,18 +294,23 @@ class Track : public QObject {
     /// any metadata in file tags. Otherwise just the title (even if it is empty).
     QString getTitleInfo() const;
 
-    ConstWaveformPointer getWaveform() const;
+    const ConstWaveformPointer& getWaveform() const;
     void setWaveform(ConstWaveformPointer pWaveform);
 
     ConstWaveformPointer getWaveformSummary() const;
     void setWaveformSummary(ConstWaveformPointer pWaveform);
 
-    // Get the track's main cue point
-    CuePosition getCuePoint() const;
+    /// Get the track's main cue point
+    mixxx::audio::FramePos getMainCuePosition() const;
     // Set the track's main cue point
-    void setCuePoint(CuePosition cue);
+    void setMainCuePosition(mixxx::audio::FramePos position);
     /// Shift all cues by a constant offset
-    void shiftCuePositionsMillis(double milliseconds);
+    void shiftCuePositionsMillis(mixxx::audio::FrameDiff_t milliseconds);
+    /// Set hotcues' indices sorted by their frame position.
+    /// If compress is true, indices are consecutive and start at 0.
+    /// Set false to sort only, ie. keep empty hotcues before and in between.
+    void setHotcueIndicesSortedByPosition(HotcueSortMode sortMode);
+
     // Call when analysis is done.
     void analysisFinished();
 
@@ -261,18 +318,51 @@ class Track : public QObject {
     CuePointer createAndAddCue(
             mixxx::CueType type,
             int hotCueIndex,
-            double sampleStartPosition,
-            double sampleEndPosition);
+            mixxx::audio::FramePos startPosition,
+            mixxx::audio::FramePos endPosition,
+            mixxx::RgbColor color = mixxx::PredefinedColorPalettes::kDefaultCueColor);
+    CuePointer createAndAddCue(
+            mixxx::CueType type,
+            int hotCueIndex,
+            double startPositionSamples,
+            double endPositionSamples,
+            mixxx::RgbColor color = mixxx::PredefinedColorPalettes::kDefaultCueColor) {
+        return createAndAddCue(type,
+                hotCueIndex,
+                mixxx::audio::FramePos::fromEngineSamplePosMaybeInvalid(
+                        startPositionSamples),
+                mixxx::audio::FramePos::fromEngineSamplePosMaybeInvalid(
+                        endPositionSamples),
+                color);
+    }
     CuePointer findCueByType(mixxx::CueType type) const; // NOTE: Cannot be used for hotcues.
     CuePointer findCueById(DbId id) const;
+    CuePointer findHotcueByIndex(int idx) const;
     void removeCue(const CuePointer& pCue);
     void removeCuesOfType(mixxx::CueType);
+    void removeTempLoopCue();
     QList<CuePointer> getCuePoints() const {
-        // Copying implicitly shared collections is thread-safe
+        const QMutexLocker lock(&m_qMutex);
+        // lock thread-unsafe copy constructors of QList
         return m_cuePoints;
     }
-
+    void swapHotcues(int a, int b);
     void setCuePoints(const QList<CuePointer>& cuePoints);
+
+#ifdef __STEM__
+    QList<StemInfo> getStemInfo() const {
+        const QMutexLocker lock(&m_qMutex);
+        // lock thread-unsafe copy constructors of QList
+        return m_stemInfo;
+    }
+    // Setter is only available internally. See setStemPointsWhileLocked
+
+    bool hasStem() const {
+        const QMutexLocker lock(&m_qMutex);
+        // lock thread-unsafe copy constructors of QList
+        return !m_stemInfo.isEmpty();
+    }
+#endif
 
     enum class ImportStatus {
         Pending,
@@ -284,17 +374,21 @@ class Track : public QObject {
     /// If the list is empty it tries to complete any pending
     /// import and returns the corresponding status.
     ImportStatus importCueInfos(
-            mixxx::CueInfoImporterPointer pCueInfoImporter);
+            std::unique_ptr<mixxx::CueInfoImporter> pCueInfoImporter);
     ImportStatus getCueImportStatus() const;
 
-    bool isDirty();
+    bool isDirty() const;
 
     // Get the track's Beats list
     mixxx::BeatsPointer getBeats() const;
 
     // Set the track's Beats if not locked
     bool trySetBeats(mixxx::BeatsPointer pBeats);
-    bool trySetAndLockBeats(mixxx::BeatsPointer pBeats);
+
+    void undoBeatsChange();
+    bool canUndoBeatsChange() const {
+        return !m_pBeatsUndoStack.isEmpty();
+    }
 
     /// Imports the given list of cue infos as cue points,
     /// thereby replacing all existing cue points!
@@ -315,35 +409,30 @@ class Track : public QObject {
             mixxx::track::io::key::Source keySource = mixxx::track::io::key::USER);
     mixxx::track::io::key::ChromaticKey getKey() const;
     QString getKeyText() const;
+    void setTuningFrequencyHz(double tuningFrequencyHz);
+    double getTuningFrequencyHz() const;
 
     void setCoverInfo(const CoverInfoRelative& coverInfo);
     CoverInfoRelative getCoverInfo() const;
     CoverInfo getCoverInfoWithLocation() const;
-    // Verify the cover image hash and update it if necessary.
-    // If the corresponding image has already been loaded it
-    // could be provided as a parameter to avoid reloading
-    // if actually needed.
-    bool refreshCoverImageDigest(
-            const QImage& loadedImage = QImage());
 
-    // Set/get track metadata all at once.
-    void importMetadata(
-            mixxx::TrackMetadata importedMetadata,
-            const QDateTime& metadataSynchronized = QDateTime());
-
-    /// Merge additional metadata that is not (yet) stored in the database
-    /// and only available from file tags.
+    /// Set track metadata after importing from the source.
     ///
-    /// Returns true if the track has been modified and false otherwise.
-    bool mergeImportedMetadata(
-            const mixxx::TrackMetadata& importedMetadata);
+    /// The timestamp tracks when metadata has last been synchronized
+    /// with file tags, either by importing or exporting the metadata.
+    void replaceMetadataFromSource(
+            mixxx::TrackMetadata importedMetadata,
+            const QDateTime& sourceSynchronizedAt);
 
-    void readTrackMetadata(
-            mixxx::TrackMetadata* pTrackMetadata,
-            bool* pMetadataSynchronized = nullptr) const;
-    void readTrackRecord(
-            mixxx::TrackRecord* pTrackRecord,
+    mixxx::TrackMetadata getMetadata(
+            mixxx::TrackRecord::SourceSyncStatus*
+                    pSourceSyncStatus = nullptr) const;
+
+    mixxx::TrackRecord getRecord(
             bool* pDirty = nullptr) const;
+    bool replaceRecord(
+            mixxx::TrackRecord newRecord,
+            mixxx::BeatsPointer pOptionalBeats = nullptr);
 
     // Mark the track dirty if it isn't already.
     void markDirty();
@@ -364,17 +453,53 @@ class Track : public QObject {
     void setAudioProperties(
             const mixxx::audio::StreamInfo& streamInfo);
 
+    // Information about the actual properties of the
+    // audio stream is only available after opening the
+    // source at least once. On this occasion the metadata
+    // stream info of the track need to be updated to reflect
+    // these values.
+    bool hasStreamInfoFromSource() const {
+        const auto locked = QMutexLocker(&m_qMutex);
+        return m_record.hasStreamInfoFromSource();
+    }
+
   signals:
+    void artistChanged(const QString&);
+    void titleChanged(const QString&);
+    void albumChanged(const QString&);
+    void albumArtistChanged(const QString&);
+    void genreChanged(const QString&);
+#if defined(__EXTRA_METADATA__)
+    void moodChanged(const QString&);
+#endif // __EXTRA_METADATA__
+    void composerChanged(const QString&);
+    void groupingChanged(const QString&);
+    void yearChanged(const QString&);
+    void trackNumberChanged(const QString&);
+    void trackTotalChanged(const QString&);
+    void commentChanged(const QString&);
+    void bpmChanged();
+    void bpmLockChanged(bool locked);
+    void keyChanged();
+    void timesPlayedChanged();
+    void durationChanged();
+    void infoChanged();
+
     void waveformUpdated();
     void waveformSummaryUpdated();
     void coverArtUpdated();
-    void bpmUpdated(double bpm);
     void beatsUpdated();
-    void keyUpdated(double key);
-    void keysUpdated();
     void replayGainUpdated(mixxx::ReplayGain replayGain);
+    // This signal indicates that ReplayGain is being adjusted, and pregains should be
+    // adjusted in the opposite direction to compensate (no audible change).
+    void replayGainAdjusted(const mixxx::ReplayGain&, const QString& requestingPlayerGroup);
     void colorUpdated(const mixxx::RgbColor::optional_t& color);
+    void ratingUpdated(int rating);
     void cuesUpdated();
+#ifdef __STEM__
+    void stemsUpdated();
+#endif
+    void loopRemove();
     void analyzed();
 
     void changed(TrackId trackId);
@@ -397,16 +522,18 @@ class Track : public QObject {
     // Set whether the TIO is dirty or not and unlock before emitting
     // any signals. This must only be called from member functions
     // while the TIO is locked.
-    void markDirtyAndUnlock(QMutexLocker* pLock) {
+    void markDirtyAndUnlock(QMutexLocker<QRecursiveMutex>* pLock) {
         setDirtyAndUnlock(pLock, true);
     }
-    void setDirtyAndUnlock(QMutexLocker* pLock, bool bDirty);
+    void setDirtyAndUnlock(QMutexLocker<QRecursiveMutex>* pLock, bool bDirty);
 
-    void afterKeysUpdated(QMutexLocker* pLock);
-    void emitKeysUpdated(mixxx::track::io::key::ChromaticKey newKey);
+    void afterKeysUpdated(QMutexLocker<QRecursiveMutex>* pLock);
 
-    void afterBeatsAndBpmUpdated(QMutexLocker* pLock);
-    void emitBeatsAndBpmUpdated(mixxx::Bpm newBpm);
+    void afterBeatsAndBpmUpdated(QMutexLocker<QRecursiveMutex>* pLock);
+    void emitBeatsAndBpmUpdated();
+
+    /// Emits a changed signal for each Q_PROPERTY
+    void emitChangedSignalsForAllMetadata();
 
     /// Sets beats and returns a boolean to indicate if BPM/Beats were updated.
     /// Only supposed to be called while the caller guards this a lock.
@@ -426,49 +553,54 @@ class Track : public QObject {
     /// caller guards this a lock.
     bool importPendingCueInfosWhileLocked();
 
+#ifdef __STEM__
+    /// Sets stem info and returns a boolean to indicate if stems were updated.
+    /// Only supposed to be called while the caller guards this a lock.
+    bool setStemInfosWhileLocked(QList<StemInfo> stemInfo);
+
+    /// Imports pending stem info from a stemInfoImporter and returns a boolean to
+    /// indicate if stems were updated. Only supposed to be called while the
+    /// caller guards this a lock.
+    bool importPendingStemInfosWhileLocked();
+#endif
+
     mixxx::Bpm getBpmWhileLocked() const;
-    bool trySetBpmWhileLocked(double bpmValue);
+    bool trySetBpmWhileLocked(mixxx::Bpm bpm);
     bool trySetBeatsWhileLocked(
             mixxx::BeatsPointer pBeats,
             bool lockBpmAfterSet = false);
 
     bool trySetBeatsMarkDirtyAndUnlock(
-            QMutexLocker* pLock,
+            QMutexLocker<QRecursiveMutex>* pLock,
             mixxx::BeatsPointer pBeats,
             bool lockBpmAfterSet);
     bool tryImportPendingBeatsMarkDirtyAndUnlock(
-            QMutexLocker* pLock,
+            QMutexLocker<QRecursiveMutex>* pLock,
             bool lockBpmAfterSet);
 
     void setCuePointsMarkDirtyAndUnlock(
-            QMutexLocker* pLock,
+            QMutexLocker<QRecursiveMutex>* pLock,
             const QList<CuePointer>& cuePoints);
     void importPendingCueInfosMarkDirtyAndUnlock(
-            QMutexLocker* pLock);
+            QMutexLocker<QRecursiveMutex>* pLock);
 
+    /// Merge additional metadata that is not (yet) stored in the database
+    /// and only available from file tags.
+    ///
+    /// Returns true if the track has been modified and false otherwise.
+    bool mergeExtraMetadataFromSource(
+            const mixxx::TrackMetadata& importedMetadata);
+
+    bool exportSeratoMetadata();
 
     ExportTrackMetadataResult exportMetadata(
-            mixxx::MetadataSourcePointer pMetadataSource,
-            UserSettingsPointer pConfig);
-
-    // Information about the actual properties of the
-    // audio stream is only available after opening the
-    // source at least once. On this occasion the metadata
-    // stream info of the track need to be updated to reflect
-    // these values.
-    bool hasStreamInfoFromSource() const {
-        QMutexLocker lock(&m_qMutex);
-        return m_record.hasStreamInfoFromSource();
-    }
+            const mixxx::MetadataSource& metadataSource,
+            const SyncTrackMetadataParams& syncParams);
     void updateStreamInfoFromSource(
             mixxx::audio::StreamInfo&& streamInfo);
 
     // Mutex protecting access to object
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     mutable QRecursiveMutex m_qMutex;
-#else
-    mutable QMutex m_qMutex;
-#endif
 
     // The file
     mixxx::FileAccess m_fileAccess;
@@ -486,17 +618,37 @@ class Track : public QObject {
     // The list of cue points for the track
     QList<CuePointer> m_cuePoints;
 
+#ifdef __STEM__
+    // The list of stem info
+    QList<StemInfo> m_stemInfo;
+#endif
+
     // Storage for the track's beats
     mixxx::BeatsPointer m_pBeats;
+    QStack<mixxx::BeatsPointer> m_pBeatsUndoStack;
+    bool m_undoingBeatsChange;
+    PerformanceTimer m_beatChangeTimer;
 
-    //Visual waveform data
+    // Visual waveform data
     ConstWaveformPointer m_waveform;
     ConstWaveformPointer m_waveformSummary;
 
     mixxx::BeatsImporterPointer m_pBeatsImporterPending;
-    mixxx::CueInfoImporterPointer m_pCueInfoImporterPending;
+    std::unique_ptr<mixxx::CueInfoImporter> m_pCueInfoImporterPending;
 
     friend class TrackDAO;
+    void setHeaderParsedFromTrackDAO(bool headerParsed) {
+        // Always operating on a newly created, exclusive instance! No need
+        // to lock the mutex.
+        DEBUG_ASSERT(!m_record.m_headerParsed);
+        m_record.m_headerParsed = headerParsed;
+    }
+    /// Set the genre text WITHOUT updating the corresponding custom tags.
+    ///
+    /// TODO: Remove and populate TrackRecord from the database instead.
+    void setGenreFromTrackDAO(
+            const QString& genre);
+
     friend class GlobalTrackCache;
     friend class GlobalTrackCacheResolver;
     friend class SoundSourceProxy;

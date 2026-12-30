@@ -146,9 +146,15 @@ class RgbColor {
         return QVariant(toQString(color));
     }
 
+    // Denotes "no color". Unlike an invalid QVariant, which commonly signals
+    // that no value is available at all, this is a valid (typed) null that
+    // also matches NULL values read from the database.
+    static inline const QVariant kNoColorVariant =
+            QVariant(QMetaType::fromType<code_t>());
+
     static QVariant toQVariant(
             optional_t optional,
-            const QVariant& defaultVariant = QVariant()) {
+            const QVariant& defaultVariant = kNoColorVariant) {
         if (optional) {
             return toQVariant(*optional);
         } else {
@@ -182,7 +188,7 @@ class RgbColor {
         if (varCode.isNull()) {
             return defaultColor;
         }
-        VERIFY_OR_DEBUG_ASSERT(varCode.canConvert(QMetaType::UInt)) {
+        VERIFY_OR_DEBUG_ASSERT(varCode.canConvert<uint>()) {
             return defaultColor;
         }
         const auto value = varCode.value<code_t>();
@@ -195,7 +201,7 @@ class RgbColor {
         if (varColor.isNull()) {
             return defaultColor;
         }
-        VERIFY_OR_DEBUG_ASSERT(varColor.canConvert(QMetaType::QColor)) {
+        VERIFY_OR_DEBUG_ASSERT(varColor.canConvert<QColor>()) {
             return defaultColor;
         }
         const auto value = varColor.value<QColor>();
@@ -208,7 +214,7 @@ class RgbColor {
         if (varString.isNull()) {
             return defaultColor;
         }
-        VERIFY_OR_DEBUG_ASSERT(varString.canConvert(QMetaType::QString)) {
+        VERIFY_OR_DEBUG_ASSERT(varString.canConvert<QString>()) {
             return defaultColor;
         }
         const auto value = varString.value<QString>();
@@ -238,5 +244,6 @@ inline QDebug operator<<(QDebug dbg, const RgbColor::optional_t& optionalColor) 
 
 } // namespace mixxx
 
+Q_DECLARE_TYPEINFO(mixxx::RgbColor, Q_MOVABLE_TYPE);
 Q_DECLARE_TYPEINFO(std::optional<mixxx::RgbColor>, Q_MOVABLE_TYPE);
 Q_DECLARE_METATYPE(std::optional<mixxx::RgbColor>)

@@ -3,19 +3,23 @@
 #include <QDir>
 #include <QList>
 #include <QSet>
+#include <atomic>
 #include <memory>
+#include <mutex>
+#include <optional>
 
-#include "library/relocatedtrack.h"
+#include "library/dao/directorydao.h"
+#include "library/library_decl.h"
 #include "preferences/usersettings.h"
 #include "track/globaltrackcache.h"
 #include "util/db/dbconnectionpool.h"
-#include "util/fileinfo.h"
 #include "util/parented_ptr.h"
 #include "util/thread_affinity.h"
 
 class LibraryScanner;
 class TrackCollection;
 class ExternalTrackCollection;
+class RelocatedTrack;
 
 // Manages Mixxx's internal database of tracks as well as external track collections.
 //
@@ -25,8 +29,8 @@ class ExternalTrackCollection;
 //
 // Both crates and playlists are currently only supported by the internal
 // collection, which needs to be modified directly.
-class TrackCollectionManager: public QObject,
-    public virtual /*implements*/ GlobalTrackCacheSaver {
+class TrackCollectionManager : public QObject,
+                               public virtual /*implements*/ GlobalTrackCacheSaver {
     Q_OBJECT
 
   public:
@@ -51,11 +55,23 @@ class TrackCollectionManager: public QObject,
             TrackId trackId) const;
     TrackPointer getTrackByRef(
             const TrackRef& trackRef) const;
+    QList<TrackId> resolveTrackIds(
+            const QList<mixxx::FileInfo>& fileInfos,
+            QObject* pSource) const;
     QList<TrackId> resolveTrackIdsFromUrls(
             const QList<QUrl>& urls,
             bool addMissing) const;
     QList<TrackId> resolveTrackIdsFromLocations(
             const QList<QString>& locations) const;
+
+    bool updateTrackGenre(
+            Track* pTrack,
+            const QString& genre) const;
+#if defined(__EXTRA_METADATA__)
+    bool updateTrackMood(
+            Track* pTrack,
+            const QString& mood) const;
+#endif // __EXTRA_METADATA__
 
     bool hideTracks(const QList<TrackId>& trackIds) const;
     bool unhideTracks(const QList<TrackId>& trackIds) const;
@@ -64,9 +80,10 @@ class TrackCollectionManager: public QObject,
     void purgeTracks(const QList<TrackRef>& trackRefs) const;
     void purgeAllTracks(const QDir& rootDir) const;
 
-    bool addDirectory(const mixxx::FileInfo& newDir) const;
-    bool removeDirectory(const mixxx::FileInfo& oldDir) const;
-    void relocateDirectory(const QString& oldDir, const QString& newDir) const;
+    DirectoryDAO::AddResult addDirectory(const mixxx::FileInfo& newDir) const;
+    DirectoryDAO::RemoveResult removeDirectory(const mixxx::FileInfo& oldDir) const;
+    DirectoryDAO::RelocateResult relocateDirectory(
+            const QString& oldDir, const QString& newDir) const;
 
     TrackPointer getOrAddTrack(
             const TrackRef& trackRef,
@@ -81,10 +98,22 @@ class TrackCollectionManager: public QObject,
         Failed,
     };
     SaveTrackResult saveTrack(const TrackPointer& pTrack) const;
+    // Same as startLibraryScan() but don't emit the scan summary.
+    void startLibraryAutoScan();
+
+    LibraryScanner* scanner() const {
+        return m_pScanner.get();
+    }
+
+    bool isLibraryScanActive() const {
+        return m_libraryScanActive.load();
+    }
+    std::optional<LibraryScanResultSummary> takePendingLibraryScanSummary();
 
   signals:
     void libraryScanStarted();
     void libraryScanFinished();
+    void libraryScanSummary(const LibraryScanResultSummary& result);
 
   public slots:
     void startLibraryScan();
@@ -106,7 +135,7 @@ class TrackCollectionManager: public QObject,
     SaveTrackResult saveTrack(
             Track* pTrack,
             TrackMetadataExportMode mode) const;
-    void exportTrackMetadata(
+    ExportTrackMetadataResult exportTrackMetadataBeforeSaving(
             Track* pTrack,
             TrackMetadataExportMode mode) const;
 
@@ -118,4 +147,7 @@ class TrackCollectionManager: public QObject,
 
     // TODO: Extract and decouple LibraryScanner from TrackCollectionManager
     std::unique_ptr<LibraryScanner> m_pScanner;
+    std::atomic_bool m_libraryScanActive{false};
+    std::mutex m_libraryScanSummaryMutex;
+    std::optional<LibraryScanResultSummary> m_pendingLibraryScanSummary;
 };

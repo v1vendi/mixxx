@@ -5,38 +5,43 @@
 #include <QMutexLocker>
 #include <QObject>
 #include <QtDebug>
+#include <QtGlobal>
 
 #include "util/mac.h"
 
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreServices/CoreServices.h>
+#endif
+
+#ifdef Q_OS_MACOS
 #include <Security/SecCode.h>
 #include <Security/SecRequirement.h>
 #endif
 
 const bool sDebug = false;
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
 QRecursiveMutex Sandbox::s_mutex;
-#else
-QMutex Sandbox::s_mutex(QMutex::Recursive);
-#endif
 bool Sandbox::s_bInSandbox = false;
 QSharedPointer<ConfigObject<ConfigValue>> Sandbox::s_pSandboxPermissions;
 QHash<QString, SecurityTokenWeakPointer> Sandbox::s_activeTokens;
 
 // static
 void Sandbox::checkSandboxed() {
-#ifdef __APPLE__
+#ifdef Q_OS_IOS
+    // iOS apps are always sandboxed
+    s_bInSandbox = true;
+#elif defined(Q_OS_MACOS)
     SecCodeRef secCodeSelf;
     if (SecCodeCopySelf(kSecCSDefaultFlags, &secCodeSelf) == errSecSuccess) {
         SecRequirementRef sandboxReq;
         CFStringRef entitlement = CFSTR("entitlement [\"com.apple.security.app-sandbox\"]");
-        if (SecRequirementCreateWithString(entitlement, kSecCSDefaultFlags,
-                                           &sandboxReq) == errSecSuccess) {
-            if (SecCodeCheckValidity(secCodeSelf, kSecCSDefaultFlags,
-                                     sandboxReq) == errSecSuccess) {
+        if (SecRequirementCreateWithString(entitlement,
+                    kSecCSDefaultFlags,
+                    &sandboxReq) == errSecSuccess) {
+            if (SecCodeCheckValidity(secCodeSelf,
+                        kSecCSDefaultFlags,
+                        sandboxReq) == errSecSuccess) {
                 s_bInSandbox = true;
             }
             CFRelease(sandboxReq);
@@ -47,14 +52,14 @@ void Sandbox::checkSandboxed() {
 }
 
 void Sandbox::setPermissionsFilePath(const QString& permissionsFile) {
-    QMutexLocker locker(&s_mutex);
+    const auto locker = QMutexLocker(&s_mutex);
     s_pSandboxPermissions = QSharedPointer<ConfigObject<ConfigValue>>(
             new ConfigObject<ConfigValue>(permissionsFile));
 }
 
 // static
 void Sandbox::shutdown() {
-    QMutexLocker locker(&s_mutex);
+    const auto locker = QMutexLocker(&s_mutex);
     QSharedPointer<ConfigObject<ConfigValue>> pSandboxPermissions = s_pSandboxPermissions;
     s_pSandboxPermissions.clear();
     if (pSandboxPermissions) {
@@ -62,7 +67,7 @@ void Sandbox::shutdown() {
     }
 }
 
-//static
+// static
 bool Sandbox::createSecurityToken(mixxx::FileInfo* pFileInfo) {
     VERIFY_OR_DEBUG_ASSERT(pFileInfo) {
         return false;
@@ -71,18 +76,22 @@ bool Sandbox::createSecurityToken(mixxx::FileInfo* pFileInfo) {
     return createSecurityToken(canonicalLocation, pFileInfo->isDir());
 }
 
-//static
+// static
 bool Sandbox::canAccess(mixxx::FileInfo* pFileInfo) {
     VERIFY_OR_DEBUG_ASSERT(pFileInfo) {
         return false;
     }
-    openSecurityToken(pFileInfo, true);
+    // NOTE: The token must be assigned to a variable, otherwise it will be
+    // invalidated immediately (causing `isReadable` to fail).
+    auto token = openSecurityToken(pFileInfo, true);
     return pFileInfo->isReadable();
 }
 
-//static
+// static
 bool Sandbox::canAccessDir(const QDir& dir) {
-    openSecurityTokenForDir(dir, true);
+    // NOTE: The token must be assigned to a variable, otherwise it will be
+    // invalidated immediately (causing `isReadable` to fail).
+    auto token = openSecurityTokenForDir(dir, true);
     return QFileInfo(dir.canonicalPath()).isReadable();
 }
 
@@ -90,48 +99,54 @@ bool Sandbox::canAccessDir(const QDir& dir) {
 bool Sandbox::askForAccess(mixxx::FileInfo* pFileInfo) {
     // We always want read/write access because we wouldn't want to have to
     // re-ask for access in the future if we need to write.
+    if (sDebug) {
+        qDebug() << "Sandbox: Requesting user access to" << pFileInfo;
+    }
+    if (!enabled()) {
+        // Pretend we have access.
+        return true;
+    }
+
+    if (!pFileInfo->exists()) {
+        // We cannot grant access to a not existing file
+        return false;
+    }
+
     if (canAccess(pFileInfo)) {
         return true;
     }
 
-    const QString canonicalLocation = pFileInfo->canonicalLocation();
-    if (canonicalLocation.isEmpty()) {
-        // File does not exist
-        return false;
-    }
-
-    if (sDebug) {
-        qDebug() << "Sandbox: Requesting user access to" << canonicalLocation;
-    }
+    const QString location = pFileInfo->location();
     const QString fileName = pFileInfo->fileName();
     const QString title = QObject::tr("Mixxx Needs Access to: %1").arg(fileName);
-    QMessageBox::question(nullptr,
+    QMessageBox::information(nullptr,
             title,
             QObject::tr(
-                    "Due to Mac Sandboxing, we need your permission to access "
-                    "this file:"
+                    "Your permission is required to access "
+                    "the following location:"
                     "\n\n%1\n\n"
                     "After clicking OK, you will see a file picker. "
-                    "To give Mixxx permission, you must select '%2' to "
-                    "proceed. "
-                    "If you do not want to grant Mixxx access click Cancel on "
-                    "the file picker. "
-                    "We're sorry for this inconvenience.\n\n"
-                    "To abort this action, press Cancel on the file dialog.")
-                    .arg(canonicalLocation, fileName));
+                    "Please select '%2' to proceed or click Cancel if "
+                    "you don't want to grant Mixxx access and abort "
+                    "this action.")
+                    .arg(location, fileName));
 
     mixxx::FileInfo resultInfo;
     while (true) {
         QString result;
         if (pFileInfo->isFile()) {
-            result = QFileDialog::getOpenFileName(nullptr, title, canonicalLocation);
+            result = QFileDialog::getOpenFileName(nullptr, title, location);
         } else if (pFileInfo->isDir()) {
-            result = QFileDialog::getExistingDirectory(nullptr, title, canonicalLocation);
+            result = QFileDialog::getExistingDirectory(
+                    nullptr,
+                    title,
+                    location,
+                    QFileDialog::ShowDirsOnly);
         }
 
         if (result.isNull()) {
             if (sDebug) {
-                qDebug() << "Sandbox: User rejected access to" << canonicalLocation;
+                qDebug() << "Sandbox: User rejected access to" << location;
             }
             return false;
         }
@@ -147,7 +162,7 @@ bool Sandbox::askForAccess(mixxx::FileInfo* pFileInfo) {
         if (sDebug) {
             qDebug() << "User selected the wrong file.";
         }
-        QMessageBox::question(
+        QMessageBox::information(
                 nullptr, title, QObject::tr("You selected the wrong file. To grant Mixxx access, "
                                             "please select the file '%1'. If you do not want to "
                                             "continue, press Cancel.")
@@ -159,32 +174,37 @@ bool Sandbox::askForAccess(mixxx::FileInfo* pFileInfo) {
 // static
 ConfigKey Sandbox::keyForCanonicalPath(const QString& canonicalPath) {
     return ConfigKey("[OSXBookmark]",
-                     QString(canonicalPath.toLocal8Bit().toBase64()));
+            QString(canonicalPath.toLocal8Bit().toBase64()));
 }
 
 // static
-bool Sandbox::createSecurityToken(const QString& canonicalPath,
-                                  bool isDirectory) {
+bool Sandbox::createSecurityToken(const QString& canonicalPath, bool isDirectory) {
     if (sDebug) {
         qDebug() << "createSecurityToken" << canonicalPath << isDirectory;
     }
     if (!enabled()) {
         return false;
     }
-    QMutexLocker locker(&s_mutex);
+    const auto locker = QMutexLocker(&s_mutex);
     if (s_pSandboxPermissions == nullptr) {
         return false;
     }
 
 #ifdef __APPLE__
-    CFURLRef url = CFURLCreateWithFileSystemPath(
-            kCFAllocatorDefault, QStringToCFString(canonicalPath),
-            kCFURLPOSIXPathStyle, isDirectory);
+    CFURLRef url = CFURLCreateWithFileSystemPath(kCFAllocatorDefault,
+            QStringToCFString(canonicalPath),
+            kCFURLPOSIXPathStyle,
+            isDirectory);
     if (url) {
         CFErrorRef error = NULL;
+#ifdef Q_OS_IOS
+        // https://bugreports.qt.io/browse/QTBUG-67522
+        CFURLBookmarkCreationOptions options = kCFURLBookmarkCreationSuitableForBookmarkFile;
+#else
+        CFURLBookmarkCreationOptions options = kCFURLBookmarkCreationWithSecurityScope;
+#endif
         CFDataRef bookmark = CFURLCreateBookmarkData(
-                kCFAllocatorDefault, url,
-                kCFURLBookmarkCreationWithSecurityScope, nil, nil, &error);
+                kCFAllocatorDefault, url, options, nil, nil, &error);
         CFRelease(url);
         if (bookmark) {
             QByteArray bookmarkBA = QByteArray(
@@ -194,7 +214,7 @@ bool Sandbox::createSecurityToken(const QString& canonicalPath,
             QString bookmarkBase64 = QString(bookmarkBA.toBase64());
 
             s_pSandboxPermissions->set(keyForCanonicalPath(canonicalPath),
-                                       bookmarkBase64);
+                    bookmarkBase64);
             CFRelease(bookmark);
             return true;
         } else {
@@ -236,7 +256,7 @@ SecurityTokenPointer Sandbox::openSecurityToken(mixxx::FileInfo* pFileInfo, bool
         return nullptr;
     }
 
-    QMutexLocker locker(&s_mutex);
+    const auto locker = QMutexLocker(&s_mutex);
     if (!s_pSandboxPermissions) {
         return nullptr;
     }
@@ -301,15 +321,15 @@ SecurityTokenPointer Sandbox::openSecurityTokenForDir(const QDir& dir, bool crea
         return nullptr;
     }
 
-    QMutexLocker locker(&s_mutex);
+    const auto locker = QMutexLocker(&s_mutex);
     if (!s_pSandboxPermissions) {
         return nullptr;
     }
 
     while (!walkDirCanonicalPath.isEmpty()) {
         // Look for a valid token in the cache.
-        QHash<QString, SecurityTokenWeakPointer>::iterator it = s_activeTokens
-                .find(walkDirCanonicalPath);
+        QHash<QString, SecurityTokenWeakPointer>::iterator it =
+                s_activeTokens.find(walkDirCanonicalPath);
         if (it != s_activeTokens.end()) {
             SecurityTokenPointer pToken(it.value());
             if (pToken) {
@@ -350,20 +370,23 @@ SecurityTokenPointer Sandbox::openSecurityTokenForDir(const QDir& dir, bool crea
     return nullptr;
 }
 
-SecurityTokenPointer Sandbox::openTokenFromBookmark(const QString& canonicalPath,
-                                                    const QString& bookmarkBase64) {
+SecurityTokenPointer Sandbox::openTokenFromBookmark([[maybe_unused]] const QString& canonicalPath,
+        [[maybe_unused]] const QString& bookmarkBase64) {
 #ifdef __APPLE__
     QByteArray bookmarkBA = QByteArray::fromBase64(bookmarkBase64.toLatin1());
     if (!bookmarkBA.isEmpty()) {
-        CFDataRef bookmarkData = CFDataCreate(
-                kCFAllocatorDefault, reinterpret_cast<const UInt8*>(bookmarkBA.constData()),
+        CFDataRef bookmarkData = CFDataCreate(kCFAllocatorDefault,
+                reinterpret_cast<const UInt8*>(bookmarkBA.constData()),
                 bookmarkBA.length());
         Boolean stale;
         CFErrorRef error = NULL;
+#ifdef Q_OS_IOS
+        CFURLBookmarkResolutionOptions options = 0;
+#else
+        CFURLBookmarkResolutionOptions options = kCFURLBookmarkResolutionWithSecurityScope;
+#endif
         CFURLRef url = CFURLCreateByResolvingBookmarkData(
-                kCFAllocatorDefault, bookmarkData,
-                kCFURLBookmarkResolutionWithSecurityScope, NULL, NULL,
-                &stale, &error);
+                kCFAllocatorDefault, bookmarkData, options, NULL, NULL, &stale, &error);
         if (error != NULL) {
             if (sDebug) {
                 qDebug() << "Error creating URL from bookmark data:"
@@ -378,8 +401,7 @@ SecurityTokenPointer Sandbox::openTokenFromBookmark(const QString& canonicalPath
                              << canonicalPath;
                 }
             } else {
-                SecurityTokenPointer pToken = SecurityTokenPointer(
-                    new SandboxSecurityToken(canonicalPath, url));
+                SecurityTokenPointer pToken = SecurityTokenPointer::create(canonicalPath, url);
                 s_activeTokens[canonicalPath] = pToken;
                 return pToken;
             }
@@ -389,14 +411,12 @@ SecurityTokenPointer Sandbox::openTokenFromBookmark(const QString& canonicalPath
             }
         }
     }
-#else
-    Q_UNUSED(canonicalPath);
-    Q_UNUSED(bookmarkBase64);
 #endif
 
     return nullptr;
 }
 
+#ifdef Q_OS_MACOS
 QString Sandbox::migrateOldSettings() {
     // QStandardPaths::DataLocation returns a different location depending on whether the build
     // is signed (and therefore sandboxed with the hardened runtime), so use the absolute path
@@ -462,14 +482,14 @@ QString Sandbox::migrateOldSettings() {
     QString result = QFileDialog::getExistingDirectory(
             nullptr,
             title,
-            legacySettingsPath);
+            legacySettingsPath,
+            QFileDialog::ShowDirsOnly);
     if (result != legacySettingsPath) {
         qInfo() << "Sandbox::migrateOldSettings: User declined to migrate old settings from"
                 << legacySettingsPath << "User selected" << result;
         return sandboxedPath;
     }
 
-#ifdef __APPLE__
     CFURLRef url = CFURLCreateWithFileSystemPath(
             kCFAllocatorDefault, QStringToCFString(legacySettingsPath), kCFURLPOSIXPathStyle, true);
     if (url) {
@@ -529,8 +549,54 @@ QString Sandbox::migrateOldSettings() {
             }
         }
     }
-#endif
     return sandboxedPath;
+}
+#endif
+
+// static
+bool Sandbox::ensureSettingsPathAccessible(QString* pSettingsPath) {
+    QDir settingsDir(*pSettingsPath);
+
+    if (!settingsDir.exists()) {
+        settingsDir.mkpath(".");
+    }
+
+    if (settingsDir.exists() && QFileInfo(settingsDir.absolutePath()).isWritable()) {
+        // macOS Sandbox note: The App Sandbox intercepts `isWritable()`.
+        // If the path is outside the macOS sandbox container without a security-scoped bookmark,
+        // it acts as a read-only filesystem, returning false here.
+        // Thus, we do not need to explicitly string-match container paths like
+        // "/Library/Containers/org.mixxx.mixxx/" to check for sandbox compliance.
+        return true;
+    }
+
+    qInfo() << "Sandbox::ensureSettingsPathAccessible:"
+            << "Settings path is not accessible:"
+            << settingsDir.absolutePath();
+
+    QString title = QObject::tr("Mixxx needs access to the settings folder");
+    QString result = QFileDialog::getExistingDirectory(
+            nullptr,
+            title,
+            settingsDir.absolutePath());
+
+    if (result.isEmpty()) {
+        qWarning() << "Sandbox::ensureSettingsPathAccessible:"
+                   << "User declined to select an accessible settings folder.";
+        return false;
+    }
+
+    *pSettingsPath = result;
+
+#ifdef Q_OS_MACOS
+    QDir resultDir(result);
+    QString canonicalResult = resultDir.canonicalPath();
+    if (!canonicalResult.isEmpty() && enabled()) {
+        createSecurityToken(canonicalResult, true);
+    }
+#endif
+
+    return true;
 }
 
 #ifdef __APPLE__

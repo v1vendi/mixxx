@@ -1,8 +1,6 @@
 #pragma once
 
 #include <QButtonGroup>
-#include <QRadioButton>
-#include <QWidget>
 
 #include "encoder/encoder.h"
 #include "preferences/dialog/dlgpreferencepage.h"
@@ -11,6 +9,8 @@
 
 class ControlObject;
 class ControlProxy;
+class QRadioButton;
+class QWidget;
 
 class DlgPrefRecord : public DlgPreferencePage, public Ui::DlgPrefRecordDlg  {
     Q_OBJECT
@@ -32,6 +32,9 @@ class DlgPrefRecord : public DlgPreferencePage, public Ui::DlgPrefRecordDlg  {
     void slotSliderCompression();
     void slotGroupChanged();
 
+  private slots:
+    void slotToggleCueEnabled();
+
   signals:
     void apply(const QString &);
 
@@ -40,11 +43,17 @@ class DlgPrefRecord : public DlgPreferencePage, public Ui::DlgPrefRecordDlg  {
     void loadMetaData();
     void updateTextQuality();
     void updateTextCompression();
+    void updateTracklistAsComment();
     void saveRecordingFolder();
     void saveMetaData();
     void saveEncoding();
     void saveUseCueFile();
+    void saveTracklistAsComment();
+    void saveUseCueFileAnnotation();
     void saveSplitSize();
+    void loadChannelMode();
+    void saveChannelMode();
+    void updateSplitNoneItem();
 
     // Pointer to config object
     UserSettingsPointer m_pConfig;

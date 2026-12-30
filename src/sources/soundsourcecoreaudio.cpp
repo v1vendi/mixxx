@@ -1,7 +1,9 @@
 #include "sources/soundsourcecoreaudio.h"
-#include "sources/mp3decoding.h"
 
 #include "engine/engine.h"
+#include "sources/mp3decoding.h"
+#include "util/appleosversion.h"
+#include "util/assert.h"
 #include "util/logger.h"
 #include "util/math.h"
 
@@ -27,10 +29,10 @@ constexpr SINT kMp3MaxSeekPrefetchFrames =
 } // namespace
 
 //static
-const QString SoundSourceProviderCoreAudio::kDisplayName = QStringLiteral("Apple Core Audio");
+const QString SoundSourceProviderCoreAudio::kDisplayName = QStringLiteral("Apple CoreAudio");
 
 //static
-const QStringList SoundSourceProviderCoreAudio::kSupportedFileExtensions = {
+const QStringList SoundSourceProviderCoreAudio::kSupportedFileTypes = {
         QStringLiteral("aac"),
         QStringLiteral("m4a"),
         QStringLiteral("mp4"),
@@ -41,11 +43,14 @@ const QStringList SoundSourceProviderCoreAudio::kSupportedFileExtensions = {
 };
 
 SoundSourceProviderPriority SoundSourceProviderCoreAudio::getPriorityHint(
-        const QString& supportedFileExtension) const {
-    Q_UNUSED(supportedFileExtension)
+        const QString&) const {
     // On macOS SoundSourceCoreAudio is the preferred decoder for all
     // supported audio formats.
     return SoundSourceProviderPriority::Higher;
+}
+
+QString SoundSourceProviderCoreAudio::getVersionString() const {
+    return getAppleOsVersion();
 }
 
 SoundSourceCoreAudio::SoundSourceCoreAudio(QUrl url)
@@ -109,13 +114,21 @@ SoundSource::OpenResult SoundSourceCoreAudio::tryOpen(
     }
     m_bFileIsMp3 = m_inputFormat.mFormatID == kAudioFormatMPEGLayer3;
 
+    VERIFY_OR_DEBUG_ASSERT(m_inputFormat.mChannelsPerFrame != 0) {
+        kLogger.warning()
+                << "File"
+                << fileName
+                << "appears to have no audio channels";
+        return OpenResult::Failed;
+    }
+
     // create the output format
-    const UInt32 numChannels =
-            params.getSignalInfo().getChannelCount().isValid() ?
-            params.getSignalInfo().getChannelCount() :
-            mixxx::kEngineChannelCount;
+    const UInt32 maxChannels =
+            params.getSignalInfo().getChannelCount().isValid()
+            ? params.getSignalInfo().getChannelCount()
+            : mixxx::kMaxEngineChannelInputCount;
     m_outputFormat = CAStreamBasicDescription(m_inputFormat.mSampleRate,
-            numChannels,
+            std::min(m_inputFormat.mChannelsPerFrame, maxChannels),
             CAStreamBasicDescription::kPCMFormatFloat32,
             true);
 
@@ -193,7 +206,7 @@ SoundSource::OpenResult SoundSourceCoreAudio::tryOpen(
 
     if (m_bFileIsMp3) {
         // Use the maximum value for MP3 files to ensure that all decoded samples
-        // are accurate. Otherwise the deocding tests for MP3 files fail!
+        // are accurate. Otherwise the decoding tests for MP3 files fail!
         m_seekPrefetchFrames = math_max(m_leadingFrames, kMp3MaxSeekPrefetchFrames);
     } else {
         m_seekPrefetchFrames = m_leadingFrames;
@@ -277,9 +290,9 @@ SINT SoundSourceCoreAudio::readSampleFrames(
         fillBufList.mBuffers[0].mData = sampleBuffer + getSignalInfo().frames2samples(numFramesRead);
 
         UInt32 numFramesToReadInOut = numFramesToRead; // input/output parameter
-        OSStatus err = ExtAudioFileRead(m_audioFile, &numFramesToReadInOut, &fillBufList);
+        [[maybe_unused]] OSStatus err = ExtAudioFileRead(
+                m_audioFile, &numFramesToReadInOut, &fillBufList);
         // TODO(uklotz): Should this be handled?
-        Q_UNUSED(err);
         if (0 == numFramesToReadInOut) {
             // EOF
             break; // done

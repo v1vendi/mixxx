@@ -1,20 +1,13 @@
 #pragma once
 
 #include <QObject>
-#include <QString>
-#include <QTimerEvent>
 
 #include "preferences/usersettings.h"
-#include "soundio/soundmanagerutil.h"
-#include "util/defs.h"
-#include "vinylcontrol/vinylsignalquality.h"
 
 class ControlProxy;
-class ControlPushButton;
 class SoundManager;
-class VinylControl;
 class VinylControlProcessor;
-
+class VinylSignalQualityListener;
 
 // VinylControlManager is the main-thread interface that other parts of Mixxx
 // use to interact with the vinyl control subsystem (other than controls exposed
@@ -38,11 +31,9 @@ class VinylControlManager : public QObject {
 
     void addSignalQualityListener(VinylSignalQualityListener* pListener);
     void removeSignalQualityListener(VinylSignalQualityListener* pListener);
-    void updateSignalQualityListeners();
-
-    void timerEvent(QTimerEvent* pEvent);
 
   public slots:
+    void updateSignalQualityListeners();
     void requestReloadConfig();
     void toggleVinylControl(int deck);
 
@@ -57,7 +48,6 @@ class VinylControlManager : public QObject {
     UserSettingsPointer m_pConfig;
     QSet<VinylSignalQualityListener*> m_listeners;
     VinylControlProcessor* m_pProcessor;
-    int m_iTimerId;
     QList<ControlProxy*> m_pVcEnabled;
     ControlProxy* m_pNumDecks;
     int m_iNumConfiguredDecks;

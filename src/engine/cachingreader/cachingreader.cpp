@@ -1,16 +1,11 @@
 #include "engine/cachingreader/cachingreader.h"
 
-#include <QFileInfo>
 #include <QtDebug>
 
-#include "control/controlobject.h"
 #include "moc_cachingreader.cpp"
-#include "track/track.h"
 #include "util/assert.h"
-#include "util/compatibility.h"
 #include "util/counter.h"
 #include "util/logger.h"
-#include "util/math.h"
 #include "util/sample.h"
 
 namespace {
@@ -20,10 +15,10 @@ mixxx::Logger kLogger("CachingReader");
 // This is the default hint frameCount that is adopted in case of Hint::kFrameCountForward and
 // Hint::kFrameCountBackward count is provided. It matches 23 ms @ 44.1 kHz
 // TODO() Do we suffer cache misses if we use an audio buffer of above 23 ms?
-const SINT kDefaultHintFrames = 1024;
+constexpr SINT kDefaultHintFrames = 1024;
 
 // With CachingReaderChunk::kFrames = 8192 each chunk consumes
-// 8192 frames * 2 channels/frame * 4-bytes per sample = 65 kB.
+// 8192 frames * 2 channels/frame * 4-bytes per sample = 65 kB for stereo frame.
 //
 //     80 chunks ->  5120 KB =  5 MB
 //
@@ -37,12 +32,13 @@ const SINT kDefaultHintFrames = 1024;
 // (kNumberOfCachedChunksInMemory = 1, 2, 3, ...) for testing purposes
 // to verify that the MRU/LRU cache works as expected. Even though
 // massive drop outs are expected to occur Mixxx should run reliably!
-const SINT kNumberOfCachedChunksInMemory = 80;
+constexpr SINT kNumberOfCachedChunksInMemory = 80;
 
 } // anonymous namespace
 
 CachingReader::CachingReader(const QString& group,
-        UserSettingsPointer config)
+        UserSettingsPointer config,
+        mixxx::audio::ChannelCount maxSupportedChannel)
         : m_pConfig(config),
           // Limit the number of in-flight requests to the worker. This should
           // prevent to overload the worker when it is not able to fetch those
@@ -61,8 +57,12 @@ CachingReader::CachingReader(const QString& group,
           m_state(STATE_IDLE),
           m_mruCachingReaderChunk(nullptr),
           m_lruCachingReaderChunk(nullptr),
-          m_sampleBuffer(CachingReaderChunk::kSamples * kNumberOfCachedChunksInMemory),
-          m_worker(group, &m_chunkReadRequestFIFO, &m_readerStatusUpdateFIFO) {
+          m_sampleBuffer(CachingReaderChunk::kFrames * maxSupportedChannel *
+                  kNumberOfCachedChunksInMemory),
+          m_worker(group,
+                  &m_chunkReadRequestFIFO,
+                  &m_readerStatusUpdateFIFO,
+                  maxSupportedChannel) {
     m_allocatedCachingReaderChunks.reserve(kNumberOfCachedChunksInMemory);
     // Divide up the allocated raw memory buffer into total_chunks
     // chunks. Initialize each chunk to hold nothing and add it to the free
@@ -72,8 +72,8 @@ CachingReader::CachingReader(const QString& group,
                 new CachingReaderChunkForOwner(
                         mixxx::SampleBuffer::WritableSlice(
                                 m_sampleBuffer,
-                                CachingReaderChunk::kSamples * i,
-                                CachingReaderChunk::kSamples));
+                                CachingReaderChunk::kFrames * maxSupportedChannel * i,
+                                CachingReaderChunk::kFrames * maxSupportedChannel));
         m_chunks.push_back(c);
         m_freeChunks.push_back(c);
     }
@@ -109,8 +109,7 @@ void CachingReader::freeChunk(CachingReaderChunkForOwner* pChunk) {
     DEBUG_ASSERT(pChunk);
     DEBUG_ASSERT(pChunk->getState() != CachingReaderChunkForOwner::READ_PENDING);
 
-    const int removed = m_allocatedCachingReaderChunks.remove(pChunk->getIndex());
-    Q_UNUSED(removed); // only used in DEBUG_ASSERT
+    [[maybe_unused]] const int removed = m_allocatedCachingReaderChunks.remove(pChunk->getIndex());
     // We'll tolerate not being in allocatedCachingReaderChunks,
     // because sometime you free a chunk right after you allocated it.
     DEBUG_ASSERT(removed <= 1);
@@ -119,7 +118,7 @@ void CachingReader::freeChunk(CachingReaderChunkForOwner* pChunk) {
 }
 
 void CachingReader::freeAllChunks() {
-    for (const auto& pChunk: qAsConst(m_chunks)) {
+    for (const auto& pChunk : std::as_const(m_chunks)) {
         // We will receive CHUNK_READ_INVALID for all pending chunk reads
         // which should free the chunks individually.
         if (pChunk->getState() == CachingReaderChunkForOwner::READ_PENDING) {
@@ -204,7 +203,11 @@ CachingReaderChunkForOwner* CachingReader::lookupChunkAndFreshen(SINT chunkIndex
 }
 
 // Invoked from the UI thread!!
+#ifdef __STEM__
+void CachingReader::newTrack(TrackPointer pTrack, mixxx::StemChannelSelection stemMask) {
+#else
 void CachingReader::newTrack(TrackPointer pTrack) {
+#endif
     auto newState = pTrack ? STATE_TRACK_LOADING : STATE_TRACK_UNLOADING;
     auto oldState = m_state.fetchAndStoreAcquire(newState);
 
@@ -219,28 +222,33 @@ void CachingReader::newTrack(TrackPointer pTrack) {
         kLogger.warning()
                 << "Loading a new track while loading a track may lead to inconsistent states";
     }
+#ifdef __STEM__
+    m_worker.newTrack(std::move(pTrack), stemMask);
+#else
     m_worker.newTrack(std::move(pTrack));
+#endif
 }
 
+// Called from the engine thread
 void CachingReader::process() {
     ReaderStatusUpdate update;
     while (m_readerStatusUpdateFIFO.read(&update, 1) == 1) {
         auto* pChunk = update.takeFromWorker();
         if (pChunk) {
             // Result of a read request (with a chunk)
-            DEBUG_ASSERT(atomicLoadRelaxed(m_state) != STATE_IDLE);
+            DEBUG_ASSERT(m_state.loadRelaxed() != STATE_IDLE);
             DEBUG_ASSERT(
                     update.status == CHUNK_READ_SUCCESS ||
                     update.status == CHUNK_READ_EOF ||
                     update.status == CHUNK_READ_INVALID ||
                     update.status == CHUNK_READ_DISCARDED);
-            if (atomicLoadAcquire(m_state) == STATE_TRACK_LOADING) {
+            if (m_state.loadAcquire() == STATE_TRACK_LOADING) {
                 // Discard all results from pending read requests for the
                 // previous track before the next track has been loaded.
                 freeChunk(pChunk);
                 continue;
             }
-            DEBUG_ASSERT(atomicLoadRelaxed(m_state) == STATE_TRACK_LOADED);
+            DEBUG_ASSERT(m_state.loadRelaxed() == STATE_TRACK_LOADED);
             if (update.status == CHUNK_READ_SUCCESS) {
                 // Insert or freshen the chunk in the MRU/LRU list after
                 // obtaining ownership from the worker.
@@ -264,12 +272,12 @@ void CachingReader::process() {
                 // or the cache has been already cleared.
                 // In case of two consecutive load events, we receive two consecutive
                 // TRACK_LOADED without a chunk in between, assert this here.
-                DEBUG_ASSERT(atomicLoadRelaxed(m_state) == STATE_TRACK_LOADING ||
-                        (atomicLoadRelaxed(m_state) == STATE_TRACK_LOADED &&
+                DEBUG_ASSERT(m_state.loadRelaxed() == STATE_TRACK_LOADING ||
+                        (m_state.loadRelaxed() == STATE_TRACK_LOADED &&
                                 !m_mruCachingReaderChunk && !m_lruCachingReaderChunk));
                 // now purge also the recently used chunk list from the old track.
                 if (m_mruCachingReaderChunk || m_lruCachingReaderChunk) {
-                    DEBUG_ASSERT(atomicLoadRelaxed(m_state) == STATE_TRACK_LOADING);
+                    DEBUG_ASSERT(m_state.loadRelaxed() == STATE_TRACK_LOADING);
                     freeAllChunks();
                 }
                 // Reset the readable frame index range
@@ -281,33 +289,50 @@ void CachingReader::process() {
                 // track is already loading! In this case the TRACK_LOADED will
                 // be the very next status update.
                 if (!m_state.testAndSetRelease(STATE_TRACK_UNLOADING, STATE_IDLE)) {
-                    DEBUG_ASSERT(atomicLoadRelaxed(m_state) == STATE_TRACK_LOADING);
+                    DEBUG_ASSERT(
+                            m_state.loadRelaxed() == STATE_TRACK_LOADING ||
+                            m_state.loadRelaxed() == STATE_IDLE);
                 }
             }
         }
     }
 }
 
-CachingReader::ReadResult CachingReader::read(SINT startSample, SINT numSamples, bool reverse, CSAMPLE* buffer) {
+CachingReader::ReadResult CachingReader::read(SINT startSample,
+        SINT numSamples,
+        bool reverse,
+        CSAMPLE* buffer,
+        mixxx::audio::ChannelCount channelCount) {
     // Check for bad inputs
-    VERIFY_OR_DEBUG_ASSERT(
-            // Refuse to read from an invalid position
-            (startSample % CachingReaderChunk::kChannels == 0) &&
-            // Refuse to read from an invalid number of samples
-            (numSamples % CachingReaderChunk::kChannels == 0) && (numSamples >= 0)) {
+    // Refuse to read from an invalid position
+    VERIFY_OR_DEBUG_ASSERT(startSample % channelCount == 0) {
         kLogger.critical()
                 << "Invalid arguments for read():"
-                << "startSample =" << startSample
-                << "numSamples =" << numSamples
-                << "reverse =" << reverse;
+                << "startSample =" << startSample;
+        return ReadResult::UNAVAILABLE;
+    }
+    // Refuse to read from an invalid number of samples
+    VERIFY_OR_DEBUG_ASSERT(numSamples % channelCount == 0) {
+        kLogger.critical()
+                << "Invalid arguments for read():"
+                << "numSamples =" << numSamples;
+        return ReadResult::UNAVAILABLE;
+    }
+    VERIFY_OR_DEBUG_ASSERT(numSamples >= 0) {
+        kLogger.critical()
+                << "Invalid arguments for read():"
+                << "numSamples =" << numSamples;
         return ReadResult::UNAVAILABLE;
     }
     VERIFY_OR_DEBUG_ASSERT(buffer) {
+        kLogger.critical()
+                << "Invalid arguments for read():"
+                << "buffer =" << buffer;
         return ReadResult::UNAVAILABLE;
     }
 
     // If no track is loaded, don't do anything.
-    if (atomicLoadRelaxed(m_state) != STATE_TRACK_LOADED) {
+    if (m_state.loadRelaxed() != STATE_TRACK_LOADED) {
         return ReadResult::UNAVAILABLE;
     }
 
@@ -334,8 +359,8 @@ CachingReader::ReadResult CachingReader::read(SINT startSample, SINT numSamples,
 
     auto remainingFrameIndexRange =
             mixxx::IndexRange::forward(
-                    CachingReaderChunk::samples2frames(sample),
-                    CachingReaderChunk::samples2frames(numSamples));
+                    CachingReaderChunk::samples2frames(sample, channelCount),
+                    CachingReaderChunk::samples2frames(numSamples, channelCount));
     DEBUG_ASSERT(!remainingFrameIndexRange.empty());
 
     auto result = ReadResult::AVAILABLE;
@@ -360,7 +385,8 @@ CachingReader::ReadResult CachingReader::read(SINT startSample, SINT numSamples,
                         << m_readableFrameIndexRange.start();
             }
             const SINT prerollFrames = prerollFrameIndexRange.length();
-            const SINT prerollSamples = CachingReaderChunk::frames2samples(prerollFrames);
+            const SINT prerollSamples = CachingReaderChunk::frames2samples(
+                    prerollFrames, channelCount);
             DEBUG_ASSERT(samplesRemaining >= prerollSamples);
             if (reverse) {
                 SampleUtil::clear(&buffer[samplesRemaining - prerollSamples], prerollSamples);
@@ -426,11 +452,13 @@ CachingReader::ReadResult CachingReader::read(SINT startSample, SINT numSamples,
                         bufferedFrameIndexRange =
                                 pChunk->readBufferedSampleFramesReverse(
                                         &buffer[samplesRemaining],
+                                        channelCount,
                                         remainingFrameIndexRange);
                     } else {
                         bufferedFrameIndexRange =
                                 pChunk->readBufferedSampleFrames(
                                         buffer,
+                                        channelCount,
                                         remainingFrameIndexRange);
                     }
                 } else {
@@ -472,7 +500,8 @@ CachingReader::ReadResult CachingReader::read(SINT startSample, SINT numSamples,
                             << "Inserting"
                             << paddingFrameIndexRange.length()
                             << "frames of silence for unreadable audio data";
-                    SINT paddingSamples = CachingReaderChunk::frames2samples(paddingFrameIndexRange.length());
+                    SINT paddingSamples = CachingReaderChunk::frames2samples(
+                            paddingFrameIndexRange.length(), channelCount);
                     DEBUG_ASSERT(samplesRemaining >= paddingSamples);
                     if (reverse) {
                         SampleUtil::clear(&buffer[samplesRemaining - paddingSamples], paddingSamples);
@@ -484,8 +513,8 @@ CachingReader::ReadResult CachingReader::read(SINT startSample, SINT numSamples,
                     remainingFrameIndexRange.shrinkFront(paddingFrameIndexRange.length());
                     result = ReadResult::PARTIALLY_AVAILABLE;
                 }
-                const SINT chunkSamples =
-                        CachingReaderChunk::frames2samples(bufferedFrameIndexRange.length());
+                const SINT chunkSamples = CachingReaderChunk::frames2samples(
+                        bufferedFrameIndexRange.length(), channelCount);
                 DEBUG_ASSERT(chunkSamples > 0);
                 if (!reverse) {
                     buffer += chunkSamples;
@@ -507,7 +536,7 @@ CachingReader::ReadResult CachingReader::read(SINT startSample, SINT numSamples,
 
 void CachingReader::hintAndMaybeWake(const HintVector& hintList) {
     // If no file is loaded, skip.
-    if (atomicLoadRelaxed(m_state) != STATE_TRACK_LOADED) {
+    if (m_state.loadRelaxed() != STATE_TRACK_LOADED) {
         return;
     }
 
@@ -527,6 +556,9 @@ void CachingReader::hintAndMaybeWake(const HintVector& hintList) {
         	hintFrameCount = kDefaultHintFrames;
             if (hintFrame < 0) {
             	hintFrameCount += hintFrame;
+                if (hintFrameCount <= 0) {
+                    continue;
+                }
                 hintFrame = 0;
             }
         }

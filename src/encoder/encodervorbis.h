@@ -1,7 +1,6 @@
 #pragma once
 
-// this also includes vorbis/codec.h
-#include <vorbis/vorbisenc.h>
+#include <vorbis/codec.h>
 
 #include <QFile>
 
@@ -19,9 +18,13 @@ class EncoderVorbis : public Encoder {
     EncoderVorbis(EncoderCallback* pCallback = nullptr);
     ~EncoderVorbis() override;
 
-    int initEncoder(int samplerate, QString* pUserErrorMessage) override;
-    void encodeBuffer(const CSAMPLE *samples, const int size) override;
-    void updateMetaData(const QString& artist, const QString& title, const QString& album) override;
+    int initEncoder(mixxx::audio::SampleRate sampleRate,
+            QString* pUserErrorMessage) override;
+    void encodeBuffer(const CSAMPLE* samples, const std::size_t bufferSize) override;
+    void updateMetaData(const QString& artist,
+            const QString& title,
+            const QString& album,
+            std::chrono::seconds timecode = {}) override;
     void flush() override;
     void setEncoderSettings(const EncoderSettings& settings) override;
 
@@ -51,4 +54,6 @@ class EncoderVorbis : public Encoder {
     int m_bitrate;
     int m_channels;
     QFile m_file;
+
+    QStringList m_trackList;
 };

@@ -1,6 +1,7 @@
 #include "engine/sidechain/enginerecord.h"
 
-#include "control/controlobject.h"
+#include <chrono>
+
 #include "control/controlproxy.h"
 #include "encoder/encoder.h"
 #include "mixer/playerinfo.h"
@@ -9,27 +10,37 @@
 #include "recording/defs_recording.h"
 #include "track/track.h"
 #include "util/event.h"
+#include "util/sample.h" //Using MixMultiChanneltomono function to convert stereo to mono
 
-const int kMetaDataLifeTimeout = 16;
+constexpr int kMetaDataLifeTimeout = 16;
 
 EngineRecord::EngineRecord(UserSettingsPointer pConfig)
         : m_pConfig(pConfig),
+          m_sampleRateControl(
+                  QStringLiteral("[App]"), QStringLiteral("samplerate")),
           m_frames(0),
           m_recordedDuration(0),
           m_iMetaDataLife(0),
           m_cueTrack(0),
-          m_bCueIsEnabled(false) {
-
+          m_bCueIsEnabled(false),
+          m_bCueUsesFileAnnotation(
+                  false) { // defaulting to stereo but not picking from config
+                           // in case config is not yet loaded
     m_pRecReady = new ControlProxy(RECORDING_PREF_KEY, "status", this);
-    m_pSamplerate = new ControlProxy("[Master]", "samplerate", this);
-    m_sampleRate = static_cast<mixxx::audio::SampleRate::value_t>(m_pSamplerate->get());
+    m_pRecReady->connectValueChanged(this, [this](double value) {
+        const auto recordingStatus = static_cast<int>(value);
+        // If the recording is starting, we make sure the tracklist record setting is in sync.
+        if (recordingStatus == RECORD_ON) {
+            m_bTracklistAsCommentEnabled = m_pConfig->getValue(
+                    ConfigKey(RECORDING_PREF_KEY, "tracklist_as_comment"), true);
+        }
+    });
 }
 
 EngineRecord::~EngineRecord() {
     closeCueFile();
     closeFile();
     delete m_pRecReady;
-    delete m_pSamplerate;
 }
 
 int EngineRecord::updateFromPreferences() {
@@ -38,8 +49,14 @@ int EngineRecord::updateFromPreferences() {
     m_baAuthor = m_pConfig->getValueString(ConfigKey(RECORDING_PREF_KEY, "Author"));
     m_baAlbum = m_pConfig->getValueString(ConfigKey(RECORDING_PREF_KEY, "Album"));
     m_cueFileName = m_pConfig->getValueString(ConfigKey(RECORDING_PREF_KEY, "CuePath"));
-    m_bCueIsEnabled = m_pConfig->getValueString(ConfigKey(RECORDING_PREF_KEY, "CueEnabled")).toInt();
-    m_sampleRate = static_cast<mixxx::audio::SampleRate::value_t>(m_pSamplerate->get());
+    m_bTracklistAsCommentEnabled = m_pConfig->getValue(
+            ConfigKey(RECORDING_PREF_KEY, "tracklist_as_comment"), true);
+
+    m_bCueIsEnabled = m_pConfig->getValue<bool>(
+            ConfigKey(RECORDING_PREF_KEY, QStringLiteral("CueEnabled")));
+    m_bCueUsesFileAnnotation = m_pConfig->getValue<bool>(
+            ConfigKey(RECORDING_PREF_KEY, QStringLiteral("cue_file_annotation_enabled")));
+    m_sampleRate = mixxx::audio::SampleRate::fromDouble(m_sampleRateControl.get());
 
     // Delete m_pEncoder if it has been initialized (with maybe) different bitrate.
     if (m_pEncoder) {
@@ -110,7 +127,7 @@ bool EngineRecord::metaDataHasChanged()
     return true;
 }
 
-void EngineRecord::process(const CSAMPLE* pBuffer, const int iBufferSize) {
+void EngineRecord::process(const CSAMPLE* pBuffer, const std::size_t bufferSize) {
     const auto recordingStatus = static_cast<int>(m_pRecReady->get());
     static const QString tag("EngineRecord recording");
 
@@ -132,7 +149,7 @@ void EngineRecord::process(const CSAMPLE* pBuffer, const int iBufferSize) {
         if (updateFromPreferences() < 0) {
             // Maybe the encoder could not be initialized
             qDebug() << "Setting record flag to: OFF";
-            m_pRecReady->slotSet(RECORD_OFF);
+            m_pRecReady->set(RECORD_OFF);
             // Just report that we don't record
             // There was already a message Box
             emit isRecording(false, false);
@@ -148,7 +165,8 @@ void EngineRecord::process(const CSAMPLE* pBuffer, const int iBufferSize) {
 
             // clean frames counting and get current sample rate.
             m_frames = 0;
-            m_sampleRate = static_cast<mixxx::audio::SampleRate::value_t>(m_pSamplerate->get());
+            m_sampleRate = mixxx::audio::SampleRate::fromDouble(m_sampleRateControl.get());
+            m_recordedDuration = 0;
 
             if (m_bCueIsEnabled) {
                 openCueFile();
@@ -157,7 +175,7 @@ void EngineRecord::process(const CSAMPLE* pBuffer, const int iBufferSize) {
         } else {
             qDebug() << "Could not open" << m_fileName << "for writing.";
             qDebug("Setting record flag to: OFF");
-            m_pRecReady->slotSet(RECORD_OFF);
+            m_pRecReady->set(RECORD_OFF);
             // An error occurred.
             emit isRecording(false, true);
         }
@@ -180,7 +198,7 @@ void EngineRecord::process(const CSAMPLE* pBuffer, const int iBufferSize) {
 
             // clean frames counting and get current sample rate.
             m_frames = 0;
-            m_sampleRate = static_cast<mixxx::audio::SampleRate::value_t>(m_pSamplerate->get());
+            m_sampleRate = mixxx::audio::SampleRate::fromDouble(m_sampleRateControl.get());
             m_recordedDuration = 0;
 
             if (m_bCueIsEnabled) {
@@ -191,7 +209,7 @@ void EngineRecord::process(const CSAMPLE* pBuffer, const int iBufferSize) {
             qDebug() << "Could not open" << m_fileName << "for writing.";
             Event::end(tag);
             qDebug("Setting record flag to: OFF");
-            m_pRecReady->slotSet(RECORD_OFF);
+            m_pRecReady->set(RECORD_OFF);
             // An error occurred.
             emit isRecording(false, true);
         }
@@ -200,20 +218,48 @@ void EngineRecord::process(const CSAMPLE* pBuffer, const int iBufferSize) {
     // Checking again from m_pRecReady since its status might have changed
     // in the previous "if" blocks.
     if (m_pRecReady->get() == RECORD_ON) {
-        // Compress audio. Encoder will call method 'write()' below to
-        // write a file stream and emit bytesRecorded.
-        m_pEncoder->encodeBuffer(pBuffer, iBufferSize);
+        int channelMode = m_pConfig->getValue<int>(
+                ConfigKey(RECORDING_PREF_KEY, "channel_mode"), 0);
+        bool recordMono = (channelMode == 1);
+        /* Downmixing audio to mono if mono recording is enabled.
+        We need to do it before encoding because some encoders don't support mono
+        and we want to be able to record in mono even with these encoders.*/
+        const CSAMPLE* bufferToEncode = pBuffer;
+        std::vector<CSAMPLE> monoBuffer;
+        std::size_t encoderBufferSize = bufferSize;
 
-        //Writing cueLine before updating the time counter since we prefer to be ahead
-        //rather than late.
-        if (m_bCueIsEnabled && metaDataHasChanged()) {
-            m_cueTrack++;
-            writeCueLine();
-            m_cueFile.flush();
+        if (recordMono) {
+            // Allocate mono buffer (half the size since we're going from 2 channels to 1)
+            monoBuffer.resize(bufferSize / 2);
+            SampleUtil::mixMultichannelToMono(monoBuffer.data(), pBuffer, bufferSize);
+            bufferToEncode = monoBuffer.data();
+            encoderBufferSize = bufferSize / 2;
         }
 
-        // update frames counting and recorded duration (seconds)
-        m_frames += iBufferSize / 2;
+        // Compress audio. Encoder will call method 'write()' below to
+        // write a file stream and emit bytesRecorded.
+        m_pEncoder->encodeBuffer(bufferToEncode, encoderBufferSize);
+
+        if (metaDataHasChanged()) {
+            // Writing cueLine before updating the time counter since we prefer to be ahead
+            // rather than late.
+            if (m_bCueIsEnabled) {
+                m_cueTrack++;
+                writeCueLine();
+                m_cueFile.flush();
+            }
+
+            if (m_pCurrentTrack && m_bTracklistAsCommentEnabled) {
+                m_pEncoder->updateMetaData(m_pCurrentTrack->getArtist(),
+                        m_pCurrentTrack->getTitle(),
+                        m_pCurrentTrack->getAlbum(),
+                        std::chrono::seconds(m_recordedDuration));
+            }
+        }
+
+        // Count elapsed frames from the stereo input, before any downmixing
+        // changes the number of samples passed to the encoder.
+        m_frames += bufferSize / 2;
         unsigned long lastDuration = m_recordedDuration;
         m_recordedDuration = m_frames / m_sampleRate;
 
@@ -226,9 +272,9 @@ void EngineRecord::process(const CSAMPLE* pBuffer, const int iBufferSize) {
 }
 
 QString EngineRecord::getRecordedDurationStr() {
-    return QString("%1:%2")
-                 .arg(m_recordedDuration / 60, 2, 'f', 0, '0')   // minutes
-                 .arg(m_recordedDuration % 60, 2, 'f', 0, '0');  // seconds
+    return QStringLiteral("%1:%2")
+            .arg(m_recordedDuration / 60, 2, 10, QChar('0'))  // minutes
+            .arg(m_recordedDuration % 60, 2, 10, QChar('0')); // seconds
 }
 
 void EngineRecord::writeCueLine() {
@@ -241,16 +287,22 @@ void EngineRecord::writeCueLine() {
                                 ((m_frames / (m_sampleRate / 75)))
                                     % 75);
 
-    m_cueFile.write(QString("  TRACK %1 AUDIO\n")
-                            .arg((double)m_cueTrack, 2, 'f', 0, '0')
-                            .toUtf8());
+    m_cueFile.write(QStringLiteral("  TRACK %1 AUDIO\n")
+                    .arg((double)m_cueTrack, 2, 'f', 0, '0')
+                    .toUtf8());
 
-    m_cueFile.write(QString("    TITLE \"%1\"\n")
-                            .arg(m_pCurrentTrack->getTitle())
-                            .toUtf8());
-    m_cueFile.write(QString("    PERFORMER \"%1\"\n")
-                            .arg(m_pCurrentTrack->getArtist())
-                            .toUtf8());
+    m_cueFile.write(QStringLiteral("    TITLE \"%1\"\n")
+                    .arg(m_pCurrentTrack->getTitle())
+                    .toUtf8());
+    m_cueFile.write(QStringLiteral("    PERFORMER \"%1\"\n")
+                    .arg(m_pCurrentTrack->getArtist())
+                    .toUtf8());
+
+    if (m_bCueUsesFileAnnotation) {
+        m_cueFile.write(QStringLiteral("    FILE \"%1\"\n")
+                        .arg(m_pCurrentTrack->getLocation())
+                        .toUtf8());
+    }
 
     // Woefully inaccurate (at the seconds level anyways).
     // We'd need a signal fired state tracker
@@ -307,6 +359,9 @@ bool EngineRecord::openFile() {
     if (m_pEncoder) {
         m_file.setFileName(m_fileName);
         if (!m_file.open(QIODevice::WriteOnly)) {
+            qDebug() << "EngineRecord::openFile() failed for"
+                     << m_fileName
+                     << m_file.errorString();
             return false;
         }
         if (m_file.handle() != -1) {
@@ -330,7 +385,9 @@ bool EngineRecord::openCueFile() {
 
     // TODO(rryan): maybe we need to use the sandbox to get read/write rights on Mac OS ?!
     if (!m_cueFile.open(QIODevice::WriteOnly)) {
-        qDebug() << "Could not write Cue File:" << m_cueFileName;
+        qDebug() << "Could not write Cue File:"
+                 << m_cueFileName
+                 << m_cueFile.errorString();
         return false;
     }
 

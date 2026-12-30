@@ -1,14 +1,20 @@
 #pragma once
 
+#include <QSharedPointer>
 #include <QString>
 
-#include "util/types.h"
+#include "control/pollingcontrolproxy.h"
 #include "preferences/usersettings.h"
-#include "vinylcontrol/vinylsignalquality.h"
+#include "util/parented_ptr.h"
+#include "util/types.h"
 
+class PollingControlProxy;
 class ControlProxy;
+class VisualPlayPosition;
+struct VinylSignalQualityReport;
 
 class VinylControl : public QObject {
+    Q_OBJECT
   public:
     VinylControl(UserSettingsPointer pConfig, const QString& group);
     virtual ~VinylControl();
@@ -29,8 +35,9 @@ class VinylControl : public QObject {
 
     //The ControlObject used to start/stop playback of the song.
     ControlProxy* playButton;
-    //The ControlObject used to read the playback position in the song.
-    ControlProxy* playPos;
+    // Playback position in the song. VisualPlayPosition is updated at engine
+    // rate, unlike the rate-limited playposition CO.
+    QSharedPointer<VisualPlayPosition> m_visualPlayPos;
     ControlProxy* trackSamples;
     ControlProxy* trackSampleRate;
     //The ControlObject used to change the playback position in the song.
@@ -64,6 +71,8 @@ class VinylControl : public QObject {
     ControlProxy* signalenabled;
     // When the user has pressed the "reverse" button.
     ControlProxy* reverseButton;
+    PollingControlProxy m_passthroughEnabled;
+    PollingControlProxy m_scratchPositionEnabled;
 
     // The lead-in time...
     int m_iLeadInTime;

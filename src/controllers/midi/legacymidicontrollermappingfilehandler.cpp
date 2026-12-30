@@ -1,11 +1,16 @@
 #include "controllers/midi/legacymidicontrollermappingfilehandler.h"
 
 #include "controllers/midi/midiutils.h"
+#include "util/logger.h"
 
 #define DEFAULT_OUTPUT_MAX 1.0
 #define DEFAULT_OUTPUT_MIN 0.0 // Anything above 0 is "on"
 #define DEFAULT_OUTPUT_ON 0x7F
 #define DEFAULT_OUTPUT_OFF 0x00
+
+namespace {
+const mixxx::Logger kLogger("LegacyMidiControllerMappingFileHandler");
+} // namespace
 
 std::shared_ptr<LegacyControllerMapping>
 LegacyMidiControllerMappingFileHandler::load(const QDomElement& root,
@@ -25,6 +30,7 @@ LegacyMidiControllerMappingFileHandler::load(const QDomElement& root,
 
     // Superclass handles parsing <info> tag and script files
     parseMappingInfo(root, pMapping);
+    parseMappingSettings(root, pMapping.get());
     addScriptFilesToMapping(controller, pMapping, systemMappingsPath);
 
     QDomElement control = controller.firstChildElement("controls").firstChildElement("control");
@@ -68,35 +74,35 @@ LegacyMidiControllerMappingFileHandler::load(const QDomElement& root,
 
             // "normal" is no options
             if (strMidiOption == QLatin1String("invert")) {
-                options.invert = true;
+                options.setFlag(MidiOption::Invert);
             } else if (strMidiOption == QLatin1String("rot64")) {
-                options.rot64 = true;
+                options.setFlag(MidiOption::Rot64);
             } else if (strMidiOption == QLatin1String("rot64inv")) {
-                options.rot64_inv = true;
+                options.setFlag(MidiOption::Rot64Invert);
             } else if (strMidiOption == QLatin1String("rot64fast")) {
-                options.rot64_fast = true;
+                options.setFlag(MidiOption::Rot64Fast);
             } else if (strMidiOption == QLatin1String("diff")) {
-                options.diff = true;
+                options.setFlag(MidiOption::Diff);
             } else if (strMidiOption == QLatin1String("button")) {
-                options.button = true;
+                options.setFlag(MidiOption::Button);
             } else if (strMidiOption == QLatin1String("switch")) {
-                options.sw = true;
+                options.setFlag(MidiOption::Switch);
             } else if (strMidiOption == QLatin1String("hercjog")) {
-                options.herc_jog = true;
+                options.setFlag(MidiOption::HercJog);
             } else if (strMidiOption == QLatin1String("hercjogfast")) {
-                options.herc_jog_fast = true;
+                options.setFlag(MidiOption::HercJogFast);
             } else if (strMidiOption == QLatin1String("spread64")) {
-                options.spread64 = true;
+                options.setFlag(MidiOption::Spread64);
             } else if (strMidiOption == QLatin1String("selectknob")) {
-                options.selectknob = true;
+                options.setFlag(MidiOption::SelectKnob);
             } else if (strMidiOption == QLatin1String("soft-takeover")) {
-                options.soft_takeover = true;
+                options.setFlag(MidiOption::SoftTakeover);
             } else if (strMidiOption == QLatin1String("script-binding")) {
-                options.script = true;
+                options.setFlag(MidiOption::Script);
             } else if (strMidiOption == QLatin1String("fourteen-bit-msb")) {
-                options.fourteen_bit_msb = true;
+                options.setFlag(MidiOption::FourteenBitMSB);
             } else if (strMidiOption == QLatin1String("fourteen-bit-lsb")) {
-                options.fourteen_bit_lsb = true;
+                options.setFlag(MidiOption::FourteenBitLSB);
             }
 
             optionsNode = optionsNode.nextSiblingElement();
@@ -119,7 +125,7 @@ LegacyMidiControllerMappingFileHandler::load(const QDomElement& root,
         control = control.nextSiblingElement("control");
     }
 
-    qDebug() << "LegacyMidiControllerMappingFileHandler: Input mapping parsing complete.";
+    kLogger.debug() << "Input mapping parsing complete.";
 
     // Parse static output mappings
 
@@ -211,7 +217,7 @@ LegacyMidiControllerMappingFileHandler::load(const QDomElement& root,
         output = output.nextSiblingElement("output");
     }
 
-    qDebug() << "MidiMappingFileHandler: Output mapping parsing complete.";
+    kLogger.debug() << "Output mapping parsing complete.";
 
     return pMapping;
 }
@@ -235,7 +241,7 @@ void LegacyMidiControllerMappingFileHandler::addControlsToDocument(
     // to remove duplicate keys or else we'll duplicate those values.
     auto sortedInputKeys = mapping.getInputMappings().uniqueKeys();
     std::sort(sortedInputKeys.begin(), sortedInputKeys.end());
-    for (const auto& key : sortedInputKeys) {
+    for (const auto& key : std::as_const(sortedInputKeys)) {
         for (auto it = mapping.getInputMappings().constFind(key);
                 it != mapping.getInputMappings().constEnd() && it.key() == key;
                 ++it) {
@@ -249,7 +255,7 @@ void LegacyMidiControllerMappingFileHandler::addControlsToDocument(
     QDomElement outputs = doc->createElement("outputs");
     auto sortedOutputKeys = mapping.getOutputMappings().uniqueKeys();
     std::sort(sortedOutputKeys.begin(), sortedOutputKeys.end());
-    for (const auto& key : sortedOutputKeys) {
+    for (const auto& key : std::as_const(sortedOutputKeys)) {
         for (auto it = mapping.getOutputMappings().constFind(key);
                 it != mapping.getOutputMappings().constEnd() && it.key() == key;
                 ++it) {
@@ -271,10 +277,15 @@ QDomElement LegacyMidiControllerMappingFileHandler::makeTextElement(QDomDocument
 
 QDomElement LegacyMidiControllerMappingFileHandler::inputMappingToXML(
         QDomDocument* doc, const MidiInputMapping& mapping) const {
+    if (std::holds_alternative<std::shared_ptr<QJSValue>>(mapping.control)) {
+        return QDomElement();
+    }
+
     QDomElement controlNode = doc->createElement("control");
 
-    controlNode.appendChild(makeTextElement(doc, "group", mapping.control.group));
-    controlNode.appendChild(makeTextElement(doc, "key", mapping.control.item));
+    controlNode.appendChild(makeTextElement(
+            doc, "group", std::get<ConfigKey>(mapping.control).group));
+    controlNode.appendChild(makeTextElement(doc, "key", std::get<ConfigKey>(mapping.control).item));
     if (!mapping.description.isEmpty()) {
         controlNode.appendChild(
                 makeTextElement(doc, "description", mapping.description));
@@ -294,67 +305,67 @@ QDomElement LegacyMidiControllerMappingFileHandler::inputMappingToXML(
     QDomElement optionsNode = doc->createElement("options");
 
     // "normal" is no options
-    if (mapping.options.all == 0) {
+    if (!mapping.options) {
         QDomElement singleOption = doc->createElement("normal");
         optionsNode.appendChild(singleOption);
     } else {
-        if (mapping.options.invert) {
+        if (mapping.options.testFlag(MidiOption::Invert)) {
             QDomElement singleOption = doc->createElement("invert");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.rot64) {
+        if (mapping.options.testFlag(MidiOption::Rot64)) {
             QDomElement singleOption = doc->createElement("rot64");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.rot64_inv) {
+        if (mapping.options.testFlag(MidiOption::Rot64Invert)) {
             QDomElement singleOption = doc->createElement("rot64inv");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.rot64_fast) {
+        if (mapping.options.testFlag(MidiOption::Rot64Fast)) {
             QDomElement singleOption = doc->createElement("rot64fast");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.diff) {
+        if (mapping.options.testFlag(MidiOption::Diff)) {
             QDomElement singleOption = doc->createElement("diff");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.button) {
+        if (mapping.options.testFlag(MidiOption::Button)) {
             QDomElement singleOption = doc->createElement("button");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.sw) {
+        if (mapping.options.testFlag(MidiOption::Switch)) {
             QDomElement singleOption = doc->createElement("switch");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.herc_jog) {
+        if (mapping.options.testFlag(MidiOption::HercJog)) {
             QDomElement singleOption = doc->createElement("hercjog");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.herc_jog_fast) {
+        if (mapping.options.testFlag(MidiOption::HercJogFast)) {
             QDomElement singleOption = doc->createElement("hercjogfast");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.spread64) {
+        if (mapping.options.testFlag(MidiOption::Spread64)) {
             QDomElement singleOption = doc->createElement("spread64");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.selectknob) {
+        if (mapping.options.testFlag(MidiOption::SelectKnob)) {
             QDomElement singleOption = doc->createElement("selectknob");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.soft_takeover) {
+        if (mapping.options.testFlag(MidiOption::SoftTakeover)) {
             QDomElement singleOption = doc->createElement("soft-takeover");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.script) {
+        if (mapping.options.testFlag(MidiOption::Script)) {
             QDomElement singleOption = doc->createElement("script-binding");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.fourteen_bit_msb) {
+        if (mapping.options.testFlag(MidiOption::FourteenBitMSB)) {
             QDomElement singleOption = doc->createElement("fourteen-bit-msb");
             optionsNode.appendChild(singleOption);
         }
-        if (mapping.options.fourteen_bit_lsb) {
+        if (mapping.options.testFlag(MidiOption::FourteenBitLSB)) {
             QDomElement singleOption = doc->createElement("fourteen-bit-lsb");
             optionsNode.appendChild(singleOption);
         }

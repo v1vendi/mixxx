@@ -1,11 +1,11 @@
 #include "util/dnd.h"
 
-#include <QRegExp>
+#include <QDirIterator>
 
 #include "control/controlobject.h"
-#include "library/parserm3u.h"
-#include "library/parserpls.h"
+#include "library/parser.h"
 #include "mixer/playermanager.h"
+#include "preferences/dialog/dlgprefdeck.h"
 #include "sources/soundsourceproxy.h"
 #include "track/track.h"
 
@@ -51,7 +51,7 @@ bool addFileToList(
 QList<mixxx::FileInfo> dropEventFiles(
         const QMimeData& mimeData,
         const QString& sourceIdentifier,
-        bool firstOnly,
+        bool stopOnFirstMatch,
         bool acceptPlaylists) {
     qDebug() << "dropEventFiles()" << mimeData.hasUrls() << mimeData.urls();
     qDebug() << "mimeData.hasText()" << mimeData.hasText() << mimeData.text();
@@ -63,7 +63,7 @@ QList<mixxx::FileInfo> dropEventFiles(
 
     return DragAndDropHelper::supportedTracksFromUrls(
             mimeData.urls(),
-            firstOnly,
+            stopOnFirstMatch,
             acceptPlaylists);
 }
 
@@ -82,18 +82,68 @@ bool allowLoadToPlayer(
         return true;
     }
 
-    return pConfig->getValueString(
-                          ConfigKey("[Controls]",
-                                  "AllowTrackLoadToPlayingDeck"))
-            .toInt();
+    bool allowLoadTrackIntoPlayingDeck = false;
+    if (pConfig->exists(kConfigKeyLoadWhenDeckPlaying)) {
+        int loadWhenDeckPlaying =
+                pConfig->getValueString(kConfigKeyLoadWhenDeckPlaying).toInt();
+        switch (static_cast<LoadWhenDeckPlaying>(loadWhenDeckPlaying)) {
+        case LoadWhenDeckPlaying::Allow:
+        case LoadWhenDeckPlaying::AllowButStopDeck:
+            allowLoadTrackIntoPlayingDeck = true;
+            break;
+        case LoadWhenDeckPlaying::Reject:
+            break;
+        }
+    } else {
+        // support older version of this flag
+        allowLoadTrackIntoPlayingDeck =
+                pConfig->getValue<bool>(kConfigKeyAllowTrackLoadToPlayingDeck);
+    }
+    return allowLoadTrackIntoPlayingDeck;
+}
+
+// Helper function for DragAndDropHelper::mousePressed and DragAndDropHelper::mouseMoveInitiatesDrag
+bool mouseMoveInitiatesDragHelper(QMouseEvent* pEvent, bool isPress) {
+    if (pEvent->buttons() != Qt::LeftButton) {
+        return false;
+    }
+    const qreal x = pEvent->position().x();
+    const qreal y = pEvent->position().y();
+
+    static qreal pressX{};
+    static qreal pressY{};
+
+    if (isPress) {
+        pressX = x;
+        pressY = y;
+        return false;
+    }
+
+    const qreal threshold = static_cast<qreal>(QApplication::startDragDistance());
+    // X and Y distance since press
+    const qreal dx = x - pressX;
+    const qreal dy = y - pressY;
+
+    // Check if the distance surpasses the threshold. Per Pythagoras Theorem:
+    // distance = sqrt(dx^2 + dy^2)
+    // We can avoid the sqrt by squaring the threshold.
+
+    return dx * dx + dy * dy >= threshold * threshold;
 }
 
 } // anonymous namespace
 
+// static
+bool DragAndDropHelper::urlsContainSupportedTrackFiles(
+        const QList<QUrl>& urls,
+        bool acceptPlaylists) {
+    return !supportedTracksFromUrls(urls, true, acceptPlaylists).isEmpty();
+}
+
 //static
 QList<mixxx::FileInfo> DragAndDropHelper::supportedTracksFromUrls(
         const QList<QUrl>& urls,
-        bool firstOnly,
+        bool stopOnFirstMatch,
         bool acceptPlaylists) {
     QList<mixxx::FileInfo> fileInfos;
     for (const QUrl& url : urls) {
@@ -117,23 +167,36 @@ QList<mixxx::FileInfo> DragAndDropHelper::supportedTracksFromUrls(
             continue;
         }
 
-        if (acceptPlaylists && (file.endsWith(".m3u") || file.endsWith(".m3u8"))) {
-            QScopedPointer<ParserM3u> playlist_parser(new ParserM3u());
-            QList<QString> track_list = playlist_parser->parse(file);
-            foreach (const QString& playlistFile, track_list) {
-                addFileToList(mixxx::FileInfo(playlistFile), &fileInfos);
-            }
-        } else if (acceptPlaylists && url.toString().endsWith(".pls")) {
-            QScopedPointer<ParserPls> playlist_parser(new ParserPls());
-            QList<QString> track_list = playlist_parser->parse(file);
-            foreach (const QString& playlistFile, track_list) {
+        if (acceptPlaylists && Parser::isPlaylistFilenameSupported(file)) {
+            // Url is a playlist file
+            const QList<QString> track_list = Parser::parse(file);
+            for (const auto& playlistFile : track_list) {
                 addFileToList(mixxx::FileInfo(playlistFile), &fileInfos);
             }
         } else {
-            addFileToList(mixxx::FileInfo::fromQUrl(url), &fileInfos);
+            // Url is a file or a directory
+            mixxx::FileInfo fileInfo = mixxx::FileInfo::fromQUrl(url);
+            if (fileInfo.isFile()) {
+                addFileToList(fileInfo, &fileInfos);
+            } else if (fileInfo.isDir()) {
+                // Collect supported files recursively
+                const QStringList nameFilters = SoundSourceProxy::getSupportedFileNamePatterns();
+
+                QDirIterator fileIt(fileInfo.location(),
+                        nameFilters,
+                        QDir::Files | QDir::NoDotAndDotDot,
+                        QDirIterator::Subdirectories);
+
+                while (fileIt.hasNext()) {
+                    addFileToList(mixxx::FileInfo(fileIt.next()), &fileInfos);
+                    if (stopOnFirstMatch && !fileInfos.isEmpty()) {
+                        break;
+                    }
+                }
+            }
         }
 
-        if (firstOnly && !fileInfos.isEmpty()) {
+        if (stopOnFirstMatch && !fileInfos.isEmpty()) {
             break;
         }
     }
@@ -151,7 +214,8 @@ bool DragAndDropHelper::allowDeckCloneAttempt(
     }
 
     // forbid clone if shift is pressed
-    if (event.keyboardModifiers().testFlag(Qt::ShiftModifier)) {
+    const auto modifiers = event.modifiers();
+    if (modifiers.testFlag(Qt::ShiftModifier)) {
         return false;
     }
 
@@ -166,15 +230,26 @@ bool DragAndDropHelper::allowDeckCloneAttempt(
     return true;
 }
 
+// static
+void DragAndDropHelper::mousePressed(QMouseEvent* pEvent) {
+    mouseMoveInitiatesDragHelper(pEvent, true);
+}
+
+// static
+bool DragAndDropHelper::mouseMoveInitiatesDrag(QMouseEvent* pEvent) {
+    return mouseMoveInitiatesDragHelper(pEvent, false);
+}
+
 //static
 bool DragAndDropHelper::dragEnterAccept(
         const QMimeData& mimeData,
         const QString& sourceIdentifier,
-        bool firstOnly,
+        bool stopOnFirstMatch,
         bool acceptPlaylists) {
     // TODO(XXX): This operation blocks the UI when many
     // files are selected!
-    const auto files = dropEventFiles(mimeData, sourceIdentifier, firstOnly, acceptPlaylists);
+    const auto files = dropEventFiles(
+            mimeData, sourceIdentifier, stopOnFirstMatch, acceptPlaylists);
     return !files.isEmpty();
 }
 
@@ -202,38 +277,38 @@ QDrag* DragAndDropHelper::dragTrackLocations(
 
 //static
 void DragAndDropHelper::handleTrackDragEnterEvent(
-        QDragEnterEvent* event,
+        QDragEnterEvent* pEvent,
         const QString& group,
         UserSettingsPointer pConfig) {
     if (allowLoadToPlayer(group, pConfig) &&
-            dragEnterAccept(*event->mimeData(), group, true, false)) {
-        event->acceptProposedAction();
+            dragEnterAccept(*pEvent->mimeData(), group, true, false)) {
+        pEvent->acceptProposedAction();
     } else {
         qDebug() << "Ignoring drag enter event, loading not allowed";
-        event->ignore();
+        pEvent->ignore();
     }
 }
 
 //static
 void DragAndDropHelper::handleTrackDropEvent(
-        QDropEvent* event,
+        QDropEvent* pEvent,
         TrackDropTarget& target,
         const QString& group,
         UserSettingsPointer pConfig) {
     if (allowLoadToPlayer(group, pConfig)) {
-        if (allowDeckCloneAttempt(*event, group)) {
-            event->accept();
-            target.emitCloneDeck(event->mimeData()->text(), group);
+        if (allowDeckCloneAttempt(*pEvent, group)) {
+            pEvent->accept();
+            target.emitCloneDeck(pEvent->mimeData()->text(), group);
             return;
         } else {
             const QList<mixxx::FileInfo> files = dropEventFiles(
-                    *event->mimeData(), group, true, false);
+                    *pEvent->mimeData(), group, true, false);
             if (!files.isEmpty()) {
-                event->accept();
+                pEvent->accept();
                 target.emitTrackDropped(files.at(0).location(), group);
                 return;
             }
         }
     }
-    event->ignore();
+    pEvent->ignore();
 }

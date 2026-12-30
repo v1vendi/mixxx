@@ -1,5 +1,7 @@
 #include "preferences/colorpalettesettings.h"
 
+#include <QRegularExpression>
+
 #include "util/color/predefinedcolorpalettes.h"
 
 namespace {
@@ -7,12 +9,14 @@ const mixxx::RgbColor kColorBlack(0x000000);
 const QString kColorPaletteConfigGroup = QStringLiteral("[Config]");
 const QString kColorPaletteGroupStart = QStringLiteral("[ColorPalette ");
 const QString kColorPaletteGroupEnd = QStringLiteral("]");
-const QRegExp kColorPaletteGroupNameRegex(QStringLiteral("^\\[ColorPalette (.+)\\]$"));
+const QRegularExpression kColorPaletteGroupNameRegex(QStringLiteral("^\\[ColorPalette (.+)\\]$"));
 const QString kColorPaletteHotcueIndicesConfigItem = QStringLiteral("hotcue_indices");
 const QString kColorPaletteHotcueIndicesConfigSeparator = QStringLiteral(" ");
 const QString kColorPaletteGroup = QStringLiteral("[ColorPalette %1]");
 const ConfigKey kHotcueColorPaletteConfigKey(kColorPaletteConfigGroup, QStringLiteral("HotcueColorPalette"));
 const ConfigKey kTrackColorPaletteConfigKey(kColorPaletteConfigGroup, QStringLiteral("TrackColorPalette"));
+const ConfigKey kKeyColorPaletteConfigKey(
+        kColorPaletteConfigGroup, QStringLiteral("KeyColorPalette"));
 
 int numberOfDecimalDigits(int number) {
     int numDigits = 1;
@@ -51,11 +55,7 @@ ColorPalette ColorPaletteSettings::getColorPalette(
             const QStringList stringIndices =
                     m_pConfig->getValueString(key).split(
                             kColorPaletteHotcueIndicesConfigSeparator,
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
                             Qt::SkipEmptyParts);
-#else
-                            QString::SkipEmptyParts);
-#endif
             for (const auto& stringIndex : stringIndices) {
                 bool ok;
                 int index = stringIndex.toInt(&ok);
@@ -162,13 +162,35 @@ void ColorPaletteSettings::setTrackColorPalette(const ColorPalette& colorPalette
     setColorPalette(name, colorPalette);
 }
 
+ColorPalette ColorPaletteSettings::getKeyColorPalette(
+        const QString& name) const {
+    return getColorPalette(
+            name,
+            mixxx::PredefinedColorPalettes::kDefaultKeyColorPalette);
+}
+
+ColorPalette ColorPaletteSettings::getConfigKeyColorPalette() const {
+    QString name = m_pConfig->getValueString(kKeyColorPaletteConfigKey);
+    return getKeyColorPalette(name);
+}
+
+void ColorPaletteSettings::setKeyColorPalette(const ColorPalette& colorPalette) {
+    QString name = colorPalette.getName();
+    VERIFY_OR_DEBUG_ASSERT(!name.isEmpty()) {
+        qWarning() << "Palette name must not be empty!";
+        return;
+    }
+    m_pConfig->setValue(kKeyColorPaletteConfigKey, name);
+    setColorPalette(name, colorPalette);
+}
+
 QSet<QString> ColorPaletteSettings::getColorPaletteNames() const {
     QSet<QString> names;
     const QSet<QString> groups = m_pConfig->getGroups();
     for (const auto& group : groups) {
-        int pos = kColorPaletteGroupNameRegex.indexIn(group);
-        if (pos > -1) {
-            names.insert(kColorPaletteGroupNameRegex.cap(1));
+        const QRegularExpressionMatch match = kColorPaletteGroupNameRegex.match(group);
+        if (match.hasMatch()) {
+            names.insert(match.captured(1));
         }
     }
     return names;

@@ -1,5 +1,6 @@
-#include "library/trackcollection.h"
 #include "widget/wanalysislibrarytableview.h"
+
+#include "moc_wanalysislibrarytableview.cpp"
 
 WAnalysisLibraryTableView::WAnalysisLibraryTableView(
         QWidget* parent,
@@ -9,12 +10,10 @@ WAnalysisLibraryTableView::WAnalysisLibraryTableView(
         : WTrackTableView(parent,
                   pConfig,
                   pLibrary,
-                  trackTableBackgroundColorOpacity,
-                  true) {
+                  trackTableBackgroundColorOpacity) {
     setDragDropMode(QAbstractItemView::DragOnly);
     setDragEnabled(true); //Always enable drag for now (until we have a model that doesn't support this.)
 }
 
-void WAnalysisLibraryTableView::onSearch(const QString& text) {
-    Q_UNUSED(text);
+void WAnalysisLibraryTableView::onSearch(const QString&) {
 }

@@ -1,5 +1,7 @@
 #include "library/serato/seratoplaylistmodel.h"
 
+#include "moc_seratoplaylistmodel.cpp"
+
 SeratoPlaylistModel::SeratoPlaylistModel(QObject* parent,
         TrackCollectionManager* trackCollectionManager,
         QSharedPointer<BaseTrackCache> trackSource)
@@ -68,6 +70,9 @@ void SeratoPlaylistModel::initSortColumnMapping() {
             fieldIndex(ColumnCache::COLUMN_LIBRARYTABLE_COVERART);
     m_columnIndexBySortColumnId[static_cast<int>(TrackModel::SortColumnId::Position)] =
             fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_POSITION);
+    m_columnIndexBySortColumnId[static_cast<int>(
+            TrackModel::SortColumnId::PlaylistDateTimeAdded)] =
+            fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_DATETIMEADDED);
 
     m_sortColumnIdByColumnIndex.clear();
     for (int i = static_cast<int>(TrackModel::SortColumnId::IdMin);
@@ -86,6 +91,11 @@ TrackPointer SeratoPlaylistModel::getTrack(const QModelIndex& index) const {
     TrackPointer track = BaseExternalPlaylistModel::getTrack(index);
 
     return track;
+}
+
+bool SeratoPlaylistModel::isColumnInternal(int column) {
+    return column == fieldIndex(ColumnCache::COLUMN_LIBRARYTABLE_KEY_ID) ||
+            BaseExternalPlaylistModel::isColumnInternal(column);
 }
 
 bool SeratoPlaylistModel::isColumnHiddenByDefault(int column) {

@@ -1,16 +1,17 @@
 #include "encoder/encoderopus.h"
 
-#include <stdlib.h>
+#include <qglobal.h>
 
 #include <QByteArray>
 #include <QMapIterator>
-
 #include <QRandomGenerator>
 #include <QtGlobal>
 
+#include "encoder/encodercallback.h"
 #include "encoder/encoderopussettings.h"
 #include "engine/sidechain/enginesidechain.h"
 #include "util/logger.h"
+#include "util/samplebuffer.h"
 
 namespace {
 // From libjitsi's Opus encoder:
@@ -21,7 +22,7 @@ constexpr int kMaxOpusBufferSize = 1+1275;
 constexpr int kOpusFrameMs = 60;
 constexpr int kOpusChannelCount = 2;
 // Opus only supports 48 and 96 kHz samplerates
-constexpr int kMasterSamplerate = 48000;
+constexpr mixxx::audio::SampleRate kMainSampleRate = mixxx::audio::SampleRate(48000);
 
 const mixxx::Logger kLogger("EncoderOpus");
 
@@ -73,8 +74,8 @@ int getSerial() {
 } // namespace
 
 //static
-int EncoderOpus::getMasterSamplerate() {
-    return kMasterSamplerate;
+mixxx::audio::SampleRate EncoderOpus::getMainSampleRate() {
+    return kMainSampleRate;
 }
 
 //static
@@ -90,7 +91,6 @@ EncoderOpus::EncoderOpus(EncoderCallback* pCallback)
     : m_bitrate(0),
       m_bitrateMode(0),
       m_channels(0),
-      m_samplerate(0),
       m_readRequired(0),
       m_pCallback(pCallback),
       m_fifoBuffer(EngineSideChain::SIDECHAIN_BUFFER_SIZE * kOpusChannelCount),
@@ -138,10 +138,9 @@ void EncoderOpus::setEncoderSettings(const EncoderSettings& settings) {
     }
 }
 
-int EncoderOpus::initEncoder(int samplerate, QString* pUserErrorMessage) {
-    Q_UNUSED(pUserErrorMessage);
-
-    if (samplerate != kMasterSamplerate) {
+int EncoderOpus::initEncoder(mixxx::audio::SampleRate sampleRate,
+        QString*) {
+    if (sampleRate != kMainSampleRate) {
         kLogger.warning() << "initEncoder failed: samplerate not supported by Opus";
 
         const QString invalidSamplerateMessage = getInvalidSamplerateMessage();
@@ -154,13 +153,13 @@ int EncoderOpus::initEncoder(int samplerate, QString* pUserErrorMessage) {
         ErrorDialogHandler::instance()->requestErrorDialog(props);
         return -1;
     }
-    m_samplerate = samplerate;
-    DEBUG_ASSERT(m_samplerate == 8000 || m_samplerate == 12000 ||
-            m_samplerate == 16000 || m_samplerate == 24000 ||
-            m_samplerate == 48000);
+    m_sampleRate = sampleRate;
+    DEBUG_ASSERT(m_sampleRate == 8000 || m_sampleRate == 12000 ||
+            m_sampleRate == 16000 || m_sampleRate == 24000 ||
+            m_sampleRate == 48000);
 
     int createResult = 0;
-    m_pOpus = opus_encoder_create(m_samplerate, m_channels, OPUS_APPLICATION_AUDIO, &createResult);
+    m_pOpus = opus_encoder_create(m_sampleRate, m_channels, OPUS_APPLICATION_AUDIO, &createResult);
 
     if (createResult != OPUS_OK) {
         kLogger.warning() << "opus_encoder_create failed:" << opusErrorString(createResult);
@@ -187,7 +186,7 @@ int EncoderOpus::initEncoder(int samplerate, QString* pUserErrorMessage) {
         opus_encoder_ctl(m_pOpus, OPUS_SET_VBR_CONSTRAINT(0)); // Unconstrained VBR
     }
 
-    m_readRequired = m_samplerate * kOpusFrameMs;
+    m_readRequired = m_channels * m_sampleRate * kOpusFrameMs / 1000;
     m_pFifoChunkBuffer = std::make_unique<mixxx::SampleBuffer>(m_readRequired);
     initStream();
 
@@ -221,7 +220,7 @@ void EncoderOpus::pushHeaderPacket() {
     // - Mapping family: 1 byte
     // - Channel mapping table: ignored
     // Total: 19 bytes
-    const int frameSize = 19;
+    constexpr int frameSize = 19;
     QByteArray frame;
 
     // Magic signature (8 bytes)
@@ -243,7 +242,7 @@ void EncoderOpus::pushHeaderPacket() {
 
     // Sample rate (4 bytes, little endian)
     for (int x = 0; x < 4; x++) {
-        unsigned char samplerateByte = (m_samplerate >> (x*8)) & 0xFF;
+        unsigned char samplerateByte = (m_sampleRate >> (x * 8)) & 0xFF;
         frame.append(samplerateByte);
     }
 
@@ -288,7 +287,7 @@ void EncoderOpus::pushTagsPacket() {
     int commentCount = 0;
 
     const char* vendorString = opus_get_version_string();
-    int vendorStringLength = strlen(vendorString);
+    int vendorStringLength = static_cast<int>(strlen(vendorString));
 
     // == Compute tags frame size ==
     // - Magic signature: 8 bytes
@@ -370,12 +369,12 @@ void EncoderOpus::pushTagsPacket() {
     }
 }
 
-void EncoderOpus::encodeBuffer(const CSAMPLE *samples, const int size) {
+void EncoderOpus::encodeBuffer(const CSAMPLE* samples, const std::size_t bufferSize) {
     if (!m_pOpus) {
         return;
     }
 
-    int writeRequired = size;
+    int writeRequired = static_cast<int>(bufferSize);
     int writeAvailable = m_fifoBuffer.writeAvailable();
     if (writeRequired > writeAvailable) {
         kLogger.warning() << "FIFO buffer too small, losing samples!"
@@ -462,10 +461,17 @@ void EncoderOpus::writePage(ogg_packet* pPacket) {
     } while(!ogg_page_eos(&m_oggPage));
 }
 
-void EncoderOpus::updateMetaData(const QString& artist, const QString& title, const QString& album) {
-    m_opusComments.insert("ARTIST", artist);
-    m_opusComments.insert("TITLE", title);
-    m_opusComments.insert("ALBUM", album);
+void EncoderOpus::updateMetaData(const QString& artist,
+        const QString& title,
+        const QString& album,
+        std::chrono::seconds) {
+    // We assume all the base tags are added at the same time, so only check for ARTIST presence
+    if (!m_opusComments.contains("ARTIST")) {
+        m_opusComments.insert("ARTIST", artist);
+        m_opusComments.insert("TITLE", title);
+        m_opusComments.insert("ALBUM", album);
+    }
+    // Tracklist tag not supported in OPUS
 }
 
 void EncoderOpus::flush() {
